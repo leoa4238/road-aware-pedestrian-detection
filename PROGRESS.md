@@ -1,5 +1,20 @@
 # 진행 상황
 
+## 2026-11-30
+
+- 제안 모델 구현: `aihub/rga.py`, `aihub/train_rga.py`, 노트북 6번 섹션.
+  - 학습 때 도로 마스크를 이미지 4번째 채널로 읽어서 mosaic·회전·뒤집기가 마스크에 똑같이 적용되게 함.
+    색 증강은 이미지 3채널에만 적용. 합성 데이터에서 증강 후 마스크-이미지 일치율 99.8%.
+  - 변형 6종을 같은 학습 코드로: baseline / road_input / road_head / cbam / rga / rga_boundary.
+  - RGA: CBAM과 같은 구조에서 공간 attention 입력에 도로 head의 예측 도로 확률(detach)을 추가.
+    잔차형 F' = F * (1 + gamma * (Mc*Ms - 1)), gamma=0 시작 → 학습 시작 시 기준선과 같음.
+    도로 head는 P3에서 도로 logits 예측, 보조 BCE 손실(가중치 --road-loss-weight, 기본 1.0).
+  - 추론은 RGB만 사용 (road_input만 예외). 기존 분석 스크립트(analyze_misses 등)에 rga 가중치를 그대로 쓸 수 있다.
+  - yolov8n 기준 추가 비용: rga +0.05M 파라미터, +0.5 GFLOPs(640) (3.01M/8.2 → 3.06M/8.7).
+  - CPU에서 합성 데이터로 6종 모두 학습→test 평가→json 저장, 이어서 학습(끊긴 경우/끝난 경우) 확인. 실데이터 성능은 아직 없음.
+- 다음: Colab에서 FRACTION 0.1, 5 epoch로 점검 → 본 실험 (baseline, rga 먼저). 위험 보행자 정의 확정 후 위험 보행자 recall 평가 추가.
+- 주의: 도로 head 정답은 SegFormer 의사 라벨이라 벽돌 보행로를 도로로 학습한다. 논문 한계에 명시하거나 LiDAR 투영으로 보강.
+
 ## 2026-10-25
 
 - 교수님 주제 승인 (생활도로 환경 보행자).

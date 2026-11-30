@@ -26,6 +26,8 @@ AI-Hub `058. 생활도로 객체인식 자율주행 데이터` 전방 카메라(
 aihub/prepare_dataset.py   AI-Hub COCO 라벨 -> YOLO 형식, clip 단위 split, 보행자 발 위치 기록
 aihub/make_road_masks.py   SegFormer 도로/보도 마스크, 보행자별 도로 위 여부와 도로까지 거리
 aihub/train_baseline.py    YOLO 베이스라인 학습, test split 클래스별 mAP 저장 (--project로 저장 위치 지정)
+aihub/rga.py               제안 모델: Road-Guided Attention + 비교 변형 6종, 도로 마스크 4채널 데이터 로더
+aihub/train_rga.py         변형별 학습(같은 증강·설정) + test mAP, 파라미터 수, GFLOPs 저장
 aihub/eval_zeroshot.py     COCO 사전학습 모델 vs 생활도로 학습 모델, 같은 코드로 클래스별 AP50 비교
 aihub/analyze_misses.py    놓친 보행자를 크기·발 위치·시간대·날씨·도로 유형·시나리오별로 분석
 aihub/compare_risk_definitions.py  위험 보행자 정의 후보 비교 (비율, 시나리오별 구분력, 예시 이미지)

@@ -34,6 +34,9 @@
 
 ## 주의
 
+- 제안 모델 코드는 `aihub/rga.py`. 학습한 가중치는 `rga` 모듈을 pickle로 참조하므로 불러올 때 `aihub/`가 sys.path에 있어야 한다
+  (`python aihub/xxx.py`로 실행하면 자동). 비교 실험은 모두 `train_rga.py`로 돌려 증강·설정을 똑같이 맞춘다.
+
 - Windows 한글 경로: cv2.imread/imwrite 대신 `make_road_masks.imread/imwrite`(imdecode/imencode) 사용.
 - SegFormer는 보행자 발 픽셀을 person으로 칠한다 → 도로 판정은 발 주변 바닥 창으로 한다.
 - split은 clip(촬영 구간) 단위. 프레임 단위로 섞으면 성능이 부풀려진다.
