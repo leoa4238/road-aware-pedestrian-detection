@@ -83,6 +83,9 @@ class _FormatRGB:
         self.transform = transform
 
     def __getattr__(self, name):
+        # 데이터 로더 작업 프로세스로 pickle 복원될 때 self.transform이 아직 없으면 무한 재귀가 나므로 막는다
+        if name == "transform":
+            raise AttributeError(name)
         return getattr(self.transform, name)
 
     def __call__(self, labels):
