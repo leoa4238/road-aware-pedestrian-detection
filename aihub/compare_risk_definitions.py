@@ -8,6 +8,8 @@
     ego_path       발 위치가 자차 주행 경로 사다리꼴 안
     ego_path_near  ego_path 이면서 bbox 높이 / 이미지 높이 >= --near-h (가까움)
     path_or_edge   ego_path_near 이거나, 주행 경로 바로 옆(--edge-margin)에서 도로 위에 있는 근거리 보행자
+    path_zone      거리 조건 없이: 주행 경로 안이거나, 경로 옆 여유 폭에서 도로 위에 있는 보행자
+                   (원거리 보행자를 미리 찾는지 보는 조기 탐지 평가용, eval_path_recall.py)
 
 정의가 타당한지 보는 근거로, 시나리오 코드별 위험 비율을 함께 낸다.
 보행자가 도로를 횡단하거나 차도에서 통행하는 시나리오(CROSSING_OR_IN_ROAD)에서 비율이 높고,
@@ -31,7 +33,7 @@ import pandas as pd
 CROSSING_OR_IN_ROAD = {"A04", "A13", "B01", "B02", "B08", "B09", "B12"}
 SIDEWALK = {"B10"}
 EDGE = {"B11"}
-DEFINITIONS = ["on_road", "ego_path", "ego_path_near", "path_or_edge"]
+DEFINITIONS = ["on_road", "ego_path", "ego_path_near", "path_or_edge", "path_zone"]
 
 
 def scenario_code(value: object) -> str:
@@ -70,6 +72,7 @@ def apply_definitions(peds: pd.DataFrame, args: argparse.Namespace) -> pd.DataFr
     peds["ego_path_near"] = peds["ego_path"].to_numpy() & near
     beside_path = below_horizon & (lateral > hw) & (lateral <= hw + args.edge_margin)
     peds["path_or_edge"] = peds["ego_path_near"].to_numpy() | (beside_path & on_road & near)
+    peds["path_zone"] = peds["ego_path"].to_numpy() | (beside_path & on_road)
     return peds
 
 

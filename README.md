@@ -31,6 +31,7 @@ aihub/train_rga.py         변형별 학습(같은 증강·설정) + test mAP, �
 aihub/eval_zeroshot.py     COCO 사전학습 모델 vs 생활도로 학습 모델, 같은 코드로 클래스별 AP50 비교
 aihub/analyze_misses.py    놓친 보행자를 크기·발 위치·시간대·날씨·도로 유형·시나리오별로 분석
 aihub/compare_risk_definitions.py  위험 보행자 정의 후보 비교 (비율, 시나리오별 구분력, 예시 이미지)
+aihub/eval_path_recall.py  주행 경로 근처(차량 중심선 ±2m) 보행자의 거리별 탐지율, 모델 간 차이의 bootstrap 신뢰구간
 aihub/eval_common.py       평가 공용 함수 (IoU 매칭, AP50; pycocotools와 수치 일치 확인)
 aihub/setup_pcbang.ps1     초기화되는 PC에서 Python/CUDA 환경 재설치
 notebooks/colab_baseline_analysis.ipynb  Colab: Drive 백업으로 학습·분석, 결과는 Drive에 저장
