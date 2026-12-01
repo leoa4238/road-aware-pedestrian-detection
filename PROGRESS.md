@@ -1,9 +1,24 @@
 # 진행 상황
 
+## 2026-12-01 (Colab, 6번 본 실험 진행 상황)
+
+| 실행 (Drive `rapd/runs`) | 상태 | test 결과 |
+|---|---|---|
+| `baseline_yolov8s_e50_s0` (train_rga.py baseline) | 50/50 완료 | mAP50 0.738, mAP50-95 0.516, 보행자 0.807, 11.1M / 28.7 GFLOPs |
+| `rga_yolov8s_e50_s0` | **35/50에서 중단** (런타임 만료), `last.pt` 있음, road_loss 평균 0.062 (도로 head 학습됨) | 아직 없음 |
+| `yolov8s_e50_s0` | 4번 셀이 실수로 1 epoch만 돈 흔적. 무시 | - |
+
+- val mAP50 35 epoch 시점: baseline 0.7499, rga 0.7462 (전체 클래스라 핵심 지표 아님).
+- `rapd_runs/`는 10월 1차 RGA(road_yolo.py, session_v1 split) 결과: rga 보행자 0.773 vs baseline 0.777, 효과 없음. split이 달라 2차와 숫자 비교 금지.
+- 노트북 수정: Drive 미연결 시 중단, 6번 앞 진행 상황 셀, 스크립트 셀마다 저장소로 `%cd`.
+- 다음: 새 런타임(GPU)에서 1~3번 셀 → 데이터 개수 확인 → 6번 `VARIANTS = ["rga"]` 이어서 학습(36→50, 약 1시간)
+  → 결과 표 + 6-2 `eval_path_recall.py` (5-10% 크기 path zone recall이 핵심). 데이터 풀기 중 중단하면 반쯤 풀린 데이터가 남으니 주의.
+
 ## 2026-11-30 (실데이터 분석, 사용자 PC GTX 1650 SUPER)
 
 데이터: Validation K 5,501장 (test 809장, 보행자 1,348명). 결과 파일은 사용자 PC `D:
-onmoon\workesults\`.
+onmoon\work
+esults\`.
 
 1. 일반 모델 vs 생활도로 학습 (test, AP50): 보행자 YOLOv8s-COCO 0.662 / YOLO11s-COCO 0.686 / 베이스라인 0.785.
    공통 4클래스 평균 0.544 / 0.561 / 0.741. → 일반 모델은 생활도로에서 약하다는 근거.
