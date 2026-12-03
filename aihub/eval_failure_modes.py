@@ -1,4 +1,4 @@
-﻿"""생활도로 실패 유형별 보행자 탐지율로 추론 방법(또는 모델)을 비교한다.
+"""생활도로 실패 유형별 보행자 탐지율로 추론 방법(또는 모델)을 비교한다.
 
 생활도로 실패 유형 (test 보행자 기준, baseline 분석에서 미탐이 몰린 곳):
     path_zone x 거리   차량 중심선 ±2m 안 보행자 (eval_path_recall.py와 같은 정의), 거리 구간별
@@ -12,6 +12,9 @@
     full@1280      원본 해상도 1회 (연산량 약 4배)
     fixed_zoom@640 전체 + 이미지 중앙 고정 영역 확대 (연산량 2배)
     road_zoom@640  전체 + 도로 기반 영역 확대 (연산량 2배, 제안)
+
+학습한 모델끼리 비교 (--models, 가중치@추론크기, 첫 번째가 기준):
+    python aihub/eval_failure_modes.py --data D:/nonmoon/work/data/aihub_f         --models runs/baseline_yolov8s_e50_s0/weights/best.pt@640                  runs/road_head_yolov8s-p2_i896_e50_s0/weights/best.pt@896 --out results/failure_modes_models
 
 예시:
     python aihub/eval_failure_modes.py --data D:/nonmoon/work/data/aihub_f \
@@ -29,8 +32,6 @@ import pandas as pd
 from eval_common import CLASS_NAMES, ap50_per_class, load_gt, match, split_images
 from eval_path_recall import SIZE_LABELS, paired_bootstrap, pedestrian_table
 from roi_zoom import predict_zoom
-
-COST = {"full": 1.0, "fixed_zoom": 2.0, "road_zoom": 2.0}
 
 
 def add_failure_modes(peds: pd.DataFrame, gt: pd.DataFrame, data: Path) -> pd.DataFrame:
@@ -73,7 +74,9 @@ def groups(peds: pd.DataFrame) -> list[tuple[str, str, pd.Series]]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, required=True)
-    parser.add_argument("--weights", required=True)
+    parser.add_argument("--weights", default=None, help="--methods 비교에 쓸 가중치 하나")
+    parser.add_argument("--models", nargs="+", default=None,
+                        help="학습한 모델끼리 비교: 가중치@추론크기 여러 개 (첫 번째가 기준). 주면 --methods 무시")
     parser.add_argument("--methods", default="full@640,full@896,full@1280,fixed_zoom@640,road_zoom@640")
     parser.add_argument("--split", default="test")
     parser.add_argument("--conf", type=float, default=0.25)
@@ -93,7 +96,26 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     from ultralytics import YOLO
-    model = YOLO(str(args.weights))
+    from ultralytics.utils.torch_utils import get_flops
+
+    # (이름, 모델, 방법, crop 크기, 전체 크기)
+    jobs = []
+    if args.models:
+        for spec in args.models:
+            w, _, sz = spec.rpartition("@") if "@" in spec else (spec, "", "640")
+            m = YOLO(w)
+            wp = Path(w)  # runs/<실험 이름>/weights/best.pt 이면 실험 이름, 아니면 파일 이름
+            label = f"{wp.parent.parent.name if wp.parent.name == 'weights' else wp.stem}@{sz}"
+            jobs.append((label, m, "full", int(sz), int(sz)))
+    else:
+        if not args.weights:
+            parser.error("--weights 또는 --models 중 하나가 필요합니다")
+        model = YOLO(str(args.weights))
+        for spec in args.methods.split(","):
+            # 형식: 방법@crop_imgsz[:전체_imgsz]  예) road_zoom@640:896 = 전체 896 + 확대 영역 640
+            mode, sizes = spec.split("@")
+            imgsz, _, fsz = sizes.partition(":")
+            jobs.append((spec, model, mode, int(imgsz), int(fsz) if fsz else int(imgsz)))
 
     gt = load_gt(args.data, args.split)
     peds = add_failure_modes(pedestrian_table(gt, args.lat_m, args.ped_height), gt, args.data)
@@ -106,13 +128,9 @@ def main() -> None:
     # 예측을 한 번만 매칭해 두면 어떤 신뢰도 기준에서도 탐지 여부를 바로 계산할 수 있다
     # (신뢰도 내림차순 greedy 매칭이므로, 기준 t 이상 예측만으로 매칭한 결과 = matched_conf >= t)
     runs = {}
-    for spec in args.methods.split(","):
-        # 형식: 방법@crop_imgsz[:전체_imgsz]  예) road_zoom@640:896 = 전체 896 + 확대 영역 640
-        mode, sizes = spec.split("@")
-        imgsz, _, fsz = sizes.partition(":")
-        full_imgsz = int(fsz) if fsz else int(imgsz)
+    for spec, model, mode, imgsz, full_imgsz in jobs:
         t0 = time.time()
-        preds, crops = predict_zoom(model, images, mode, imgsz=int(imgsz), crop_frac=args.crop_frac,
+        preds, crops = predict_zoom(model, images, mode, imgsz=imgsz, crop_frac=args.crop_frac,
                                     far_pos=args.far_pos, fixed_cy=args.fixed_cy, batch=args.batch, device=args.device,
                                     full_imgsz=full_imgsz, max_h=args.zoom_max_h)
         sec = time.time() - t0
@@ -123,7 +141,8 @@ def main() -> None:
         mp, mg = match(preds.copy(), gt, 0.5)
         runs[spec] = {"ped_preds": mp[mp["cls"] == "pedestrian"][["conf", "tp"]],
                       "matched_conf": mg.loc[peds.index, "matched_conf"].fillna(-1.0),
-                      "ap": ap, "sec": sec, "cost": (full_imgsz / 640) ** 2 + (0 if mode == "full" else (int(imgsz) / 640) ** 2)}
+                      "ap": ap, "sec": sec, "cost": (full_imgsz / 640) ** 2 + (0 if mode == "full" else (imgsz / 640) ** 2),
+                      "gflops": round(get_flops(model.model, full_imgsz), 1) if mode == "full" else np.nan}
         print(f"[done] {spec}: {sec:.0f}s, ped_AP50={ap['pedestrian']:.4f}")
 
     base = list(runs)[0]
@@ -144,7 +163,7 @@ def main() -> None:
         det = {s: runs[s]["matched_conf"] >= thr[s] for s in runs}
         for s, r in runs.items():
             pp = r["ped_preds"][r["ped_preds"]["conf"] >= thr[s]]
-            summary.append({"point": point, "method": s, "conf_thr": round(thr[s], 4), "rel_cost": round(r["cost"], 2),
+            summary.append({"point": point, "method": s, "conf_thr": round(thr[s], 4), "rel_cost": round(r["cost"], 2), "GFLOPs": r["gflops"],
                             "sec_per_img": round(r["sec"] / len(images), 4), "ped_AP50": round(r["ap"]["pedestrian"], 4),
                             "ped_precision": round(float(pp["tp"].mean()), 4) if len(pp) else np.nan,
                             "ped_false_pos": int((~pp["tp"]).sum()),

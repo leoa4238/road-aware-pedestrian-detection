@@ -9,6 +9,9 @@ make_road_masks.py로 <data>/road_masks/ 를 먼저 만들어 두어야 한다.
 
 비교 실험 순서 (같은 seed):
     baseline -> road_input -> road_head -> cbam -> rga -> rga_boundary
+
+작은 객체용 P2 head 구조 (--cfg로 모델 구조를 따로 주고, --model 가중치에서 맞는 층만 가져온다):
+    python aihub/train_rga.py --data .../dataset.yaml --variant road_head --cfg yolov8s-p2.yaml         --model yolov8s.pt --imgsz 896 --batch 16 --resume
 """
 from __future__ import annotations
 
@@ -29,6 +32,8 @@ def main() -> None:
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--variant", choices=VARIANTS, default="rga")
     parser.add_argument("--model", default="yolov8s.pt", help="사전학습 가중치 (베이스라인과 같은 크기로 맞출 것)")
+    parser.add_argument("--cfg", default=None,
+                        help="모델 구조 yaml (예: yolov8s-p2.yaml). 주면 --model은 사전학습 가중치로만 쓴다")
     parser.add_argument("--road-loss-weight", type=float, default=1.0, help="도로 분할 보조 손실 가중치")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--imgsz", type=int, default=640)
@@ -48,7 +53,9 @@ def main() -> None:
     lines = [f"path: {args.data.resolve().parent.as_posix()}" if l.startswith("path:") else l for l in lines]
     args.data.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    name = args.name or f"{args.variant}_{Path(args.model).stem}_e{args.epochs}_s{args.seed}"
+    arch = Path(args.cfg or args.model).stem
+    size = "" if args.imgsz == 640 else f"_i{args.imgsz}"  # 640 실험의 기존 이름은 그대로 둔다
+    name = args.name or f"{args.variant}_{arch}{size}_e{args.epochs}_s{args.seed}"
     last = args.project / name / "weights" / "last.pt"
     device = {"device": args.device} if args.device is not None else {}
 
@@ -56,7 +63,8 @@ def main() -> None:
         trainer = RoadTrainer(overrides={"model": str(last), "data": str(args.data), "resume": str(last), **device})
     else:
         trainer = RoadTrainer(overrides={
-            "model": args.model, "data": str(args.data), "epochs": args.epochs, "imgsz": args.imgsz,
+            "model": args.cfg or args.model, **({"pretrained": args.model} if args.cfg else {}),
+            "data": str(args.data), "epochs": args.epochs, "imgsz": args.imgsz,
             "batch": args.batch, "seed": args.seed, "deterministic": True, "workers": args.workers,
             "fraction": args.fraction, "project": str(args.project), "name": name, "exist_ok": True, **device,
         })
@@ -80,7 +88,7 @@ def main() -> None:
     model, _ = attempt_load_one_weight(str(best))
     result = {
         "name": name, "variant": model.road_variant, "road_loss_weight": model.road_loss_weight,
-        "model": args.model, "epochs": args.epochs, "imgsz": args.imgsz, "seed": args.seed,
+        "model": args.model, "cfg": args.cfg, "epochs": args.epochs, "imgsz": args.imgsz, "seed": args.seed,
         "mAP50": float(box.map50), "mAP50_95": float(box.map),
         "per_class_mAP50": {validator.names[int(c)]: float(ap) for c, ap in zip(box.ap_class_index, box.ap50)},
         "params_M": round(sum(p.numel() for p in model.parameters()) / 1e6, 3),
