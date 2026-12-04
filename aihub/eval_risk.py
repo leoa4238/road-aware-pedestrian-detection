@@ -21,6 +21,7 @@ ego corridor:
 도로 지도 출처 (모델 지정 뒤 :head 또는 :seg):
     head     모델 자신의 도로 head 예측 + 규칙 판정 (road_head 계열, 영상만으로 동작)
     learned  모델 자신의 도로 head 예측 + 학습형 위험도 head 판정 (risk_head.py, 제안 방식, --risk-heads 필요)
+    joint    road_risk 통합 학습 모델(탐지·도로·위험도 3-task) 안의 위험도 head 판정 (rga.py road_risk)
     seg   SegFormer 마스크 (별도 분할 모델이 필요한 2단계 방식. 정답과 같은 마스크라 도로 부분은 상한값)
     yolop YOLOP(BDD100K 학습, MIT)의 주행가능영역을 재학습 없이 적용 (기존 다중작업 모델 비교용, torch.hub 'hustvl/yolop',
           pip install yacs prefetch_generator 필요). 박스는 지정한 모델의 것이라 도로 정보 출처만 바뀐다
@@ -282,7 +283,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--models", nargs="*", default=[],
-                        help="가중치@추론크기[:head|:seg|:learned|:yolop] 여러 개, 첫 번째가 비교 기준. 생략하면 :head 가능 모델은 head")
+                        help="가중치@추론크기[:head|:seg|:learned|:joint|:yolop] 여러 개, 첫 번째가 비교 기준. 생략하면 :head 가능 모델은 head")
     parser.add_argument("--risk-heads", nargs="*", default=[],
                         help=":learned 모델에 붙일 학습형 위험도 head 체크포인트들 (risk_head.py train 출력). 각각 한 줄씩 평가")
     parser.add_argument("--split", default="test")
@@ -340,6 +341,8 @@ def main() -> None:
         src = src or ("head" if has_road_head(yolo.model) else "seg")
         if src == "learned" and not args.risk_heads:
             parser.error(":learned 에는 --risk-heads 가 필요합니다")
+        if src == "joint" and getattr(yolo.model, "risk_head", None) is None:
+            parser.error(f":joint 는 road_risk 모델에만 쓸 수 있습니다: {w}")
         wp = Path(w)
         label = f"{wp.parent.parent.name if wp.parent.name == 'weights' else wp.stem}@{imgsz}:{src}"
 
@@ -347,7 +350,7 @@ def main() -> None:
         pp = preds[preds["cls"] == "pedestrian"].sort_values("conf", ascending=False).reset_index(drop=True)
         pp["gt_idx"] = match_pairs(pp, peds, 0.5)
 
-        if src in ("head", "learned", "yolop"):
+        if src in ("head", "learned", "joint", "yolop"):
             if src == "yolop":
                 if yolop_prob is None:  # 모델이 여러 개여도 한 번만 계산
                     yolop_prob = yolop_road_maps(images, mask_hw, args.batch, args.device)
@@ -379,6 +382,9 @@ def main() -> None:
             variants = [(f"{label}-{Path(h).stem}",
                          learned_levels(yolo, h, images, pp, imgsz, mask_hw, prob, args, args.batch, args.device))
                         for h in args.risk_heads]
+        elif src == "joint":
+            from risk_head import learned_levels
+            variants = [(label, learned_levels(yolo, None, images, pp, imgsz, mask_hw, prob, args, args.batch, args.device))]
 
         at = pp["conf"] >= args.conf
         detected = pd.Series(False, index=peds.index)

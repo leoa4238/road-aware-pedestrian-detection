@@ -11,6 +11,14 @@
     cbam           RGB            Detect 입력(P3/P4/P5)에 CBAM. 도로 정보 없음 (attention 자체의 효과)
     rga            RGB            도로 head가 예측한 도로 확률로 공간 attention을 유도 (제안)
     rga_boundary   RGB            rga + 도로 경계 prior (도로 확률의 형태학적 gradient)
+    road_risk      RGB            road_head + 위험도 head를 한 네트워크에서 탐지·도로·위험도 손실로 함께 학습 (3-task)
+
+3-task 통합 학습 (road_risk, train_rga.py --variant road_risk --init <road_head best.pt>):
+    위험도 head 입력은 risk_head.py와 같다 (P3 RoIAlign 외형 + 도로 확률 RoIAlign 문맥 + 통로 기하 8개).
+    정답 등급은 증강된 배치에서 바로 만든다: 증강된 정답 보행자 박스 + 4번째 채널(SegFormer 도로 마스크)에
+    eval_risk.risk_levels 규칙 적용 (오프라인 정답 등급과 같은 정의). 학습 때 입력 박스는 정답 박스를 조금 흔들어
+    탐지 박스 오차에 익숙해지게 한다. 외형·문맥 경로는 미분 가능하므로 위험도 손실이 backbone, neck, 도로 head까지 전해진다.
+    통로 기하는 이미지 하단 가운데를 자차 위치로 보므로 mosaic, 이동(translate) 증강은 끄고 학습한다 (train_rga.py가 자동 설정).
 
 RGA 블록 (레벨 i의 특징 F, 도로 확률 r):
     Mc = sigmoid(MLP(AvgPool(F)) + MLP(MaxPool(F)))                  채널 attention (CBAM과 같음)
@@ -24,6 +32,7 @@ aihub/*.py 스크립트로 실행하면 자동으로 그렇게 된다.
 """
 from __future__ import annotations
 
+import argparse
 import weakref
 from copy import copy, deepcopy
 from pathlib import Path
@@ -40,16 +49,26 @@ from ultralytics.nn.modules import Conv
 from ultralytics.nn.tasks import DetectionModel, yaml_model_load
 from ultralytics.utils import LOGGER, colorstr
 from ultralytics.utils.patches import imread
+from ultralytics.utils.ops import xywh2xyxy
 from ultralytics.utils.torch_utils import de_parallel
+from torchvision.ops import roi_align
 
-VARIANTS = ("baseline", "road_input", "road_head", "cbam", "rga", "rga_boundary")
-HEAD_VARIANTS = {"road_head", "rga", "rga_boundary"}
+VARIANTS = ("baseline", "road_input", "road_head", "cbam", "rga", "rga_boundary", "road_risk")
+HEAD_VARIANTS = {"road_head", "rga", "rga_boundary", "road_risk"}
 PRIOR_CHANNELS = {"cbam": 0, "rga": 1, "rga_boundary": 2}  # 공간 attention에 추가로 들어가는 도로 채널 수
 ROAD_VALUE = 1  # make_road_masks.py 마스크에서 road 값
 
 # 마지막 forward의 도로 logits. 모듈 속성으로 두면 EMA/체크포인트 deepcopy에 텐서가 끼어들어서 따로 둔다.
 # 모델 객체를 약한 참조로 키로 쓰므로 모델이 사라지면 함께 지워진다.
 _ROAD_LOGITS: "weakref.WeakKeyDictionary[nn.Module, torch.Tensor]" = weakref.WeakKeyDictionary()
+_NECK_FEATS: "weakref.WeakKeyDictionary[nn.Module, list]" = weakref.WeakKeyDictionary()  # road_risk: Detect 입력
+
+# 위험도 head (risk_head.py 단독 학습과 road_risk 통합 학습이 같이 쓴다)
+GEO_NAMES = ["lateral_m", "edge_dist_m", "on_road", "on_ego", "h_norm", "foot_y", "center_offset", "image_road_ratio"]
+RISK_INPUTS = ("app", "ctx", "geo")
+RISK_RULE = {"lat_m": 2.0, "edge_m": 1.0, "near_h": 0.10, "ped_height": 1.7, "road_thr": 0.5}
+RISK_CLASS_WEIGHT = (0.85, 0.74, 2.10)  # 정답 등급 비율(안전 39%, 주의 45%, 위험 16%)의 역수
+MASK_W = 640  # 위험 등급 판정에 쓰는 도로 지도 가로 크기 (SegFormer 마스크와 같게)
 
 
 # ----------------------------------------------------------------------------- 데이터
@@ -265,9 +284,68 @@ class NeckAttention(nn.Module):
         return out, logits
 
 
+class RiskHead(nn.Module):
+    """보행자 하나마다 외형(app) + 도로 문맥(ctx) + 통로 기하(geo)로 안전/주의/위험 logits."""
+
+    def __init__(self, c_app: int, n_geo: int = len(GEO_NAMES), use: tuple[str, ...] = RISK_INPUTS, n_cls: int = 3):
+        super().__init__()
+        self.use = tuple(use)
+        dim = 0
+        if "app" in self.use:
+            self.app = nn.Sequential(nn.Conv2d(c_app, 64, 3, padding=1, bias=False), nn.BatchNorm2d(64), nn.SiLU(),
+                                     nn.AdaptiveAvgPool2d(2), nn.Flatten(), nn.Linear(256, 128), nn.SiLU())
+            dim += 128
+        if "ctx" in self.use:
+            self.ctx = nn.Sequential(nn.Conv2d(1, 16, 3, padding=1), nn.SiLU(), nn.AdaptiveAvgPool2d(3), nn.Flatten(),
+                                     nn.Linear(144, 32), nn.SiLU())
+            dim += 32
+        if "geo" in self.use:
+            self.geo = nn.Sequential(nn.Linear(n_geo, 32), nn.SiLU(), nn.Linear(32, 32), nn.SiLU())
+            dim += 32
+        self.cls = nn.Sequential(nn.Linear(dim, 128), nn.SiLU(), nn.Dropout(0.2), nn.Linear(128, n_cls))
+
+    def forward(self, app, ctx, geo):
+        parts = []
+        if "app" in self.use:
+            parts.append(self.app(app))
+        if "ctx" in self.use:
+            parts.append(self.ctx(ctx))
+        if "geo" in self.use:
+            parts.append(self.geo(geo))
+        return self.cls(torch.cat(parts, 1))
+
+
+def risk_rois(feat: torch.Tensor, prob: torch.Tensor, rois: torch.Tensor, in_w: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """rois: (N, 5) [이미지 번호, x1, y1, x2, y2] 입력 텐서 픽셀 좌표. feat: P3 (stride 8), prob: 도로 확률 (B, 1, h, w).
+    반환: 외형 (N, C, 7, 7), 발 주변 도로 문맥 (N, 1, 7, 7). 미분 가능."""
+    rois = rois.float()
+    x1, y1, x2, y2 = rois[:, 1], rois[:, 2], rois[:, 3], rois[:, 4]
+    w, h, cx = x2 - x1, y2 - y1, (x1 + x2) / 2
+    wc = torch.maximum(3 * w, h)  # 발 주변 창: 폭 max(3w, h), 발 위아래 0.5h
+    crois = torch.stack([rois[:, 0], cx - wc / 2, y2 - 0.5 * h, cx + wc / 2, y2 + 0.5 * h], 1)
+    app = roi_align(feat.float(), rois, 7, 1 / 8, 2, True)
+    ctx = roi_align(prob.float(), crois, 7, prob.shape[-1] / in_w, 2, True)
+    return app, ctx
+
+
+def content_region(ori_hw, in_hw, imgsz: int | None = None) -> tuple[int, int, int, int]:
+    """letterbox된 입력 텐서(in_hw) 안에서 원본 영상이 차지하는 영역 (top, left, h, w). 가운데 정렬 letterbox 가정.
+    학습(정사각 imgsz)과 검증(rect 배치, 확대 없음) 모두 맞는다."""
+    h0, w0 = int(ori_hw[0]), int(ori_hw[1])
+    hh, ww = in_hw
+    imgsz = int(imgsz or max(hh, ww))
+    r = imgsz / max(h0, w0)  # load_image: 긴 변을 imgsz로
+    h1, w1 = min(int(np.ceil(h0 * r)), imgsz), min(int(np.ceil(w0 * r)), imgsz)
+    r2 = min(hh / h1, ww / w1, 1.0)  # LetterBox (학습은 정사각이라 1, 검증은 scaleup=False)
+    nh, nw = int(round(h1 * r2)), int(round(w1 * r2))
+    top, left = int(round((hh - nh) / 2 - 0.1)), int(round((ww - nw) / 2 - 0.1))
+    return max(top, 0), max(left, 0), min(nh, hh), min(nw, ww)
+
+
 # ----------------------------------------------------------------------------- 모델
 class RoadAwareDetectionModel(DetectionModel):
-    def __init__(self, cfg="yolov8s.yaml", ch=3, nc=None, verbose=True, variant=None, road_loss_weight=None):
+    def __init__(self, cfg="yolov8s.yaml", ch=3, nc=None, verbose=True, variant=None, road_loss_weight=None,
+                 risk_loss_weight=None):
         cfg = deepcopy(cfg) if isinstance(cfg, dict) else yaml_model_load(cfg)
         variant = variant or cfg.get("road_variant", "baseline")
         if variant not in VARIANTS:
@@ -280,6 +358,14 @@ class RoadAwareDetectionModel(DetectionModel):
         if variant in HEAD_VARIANTS or variant in PRIOR_CHANNELS:
             channels = [branch[0].conv.in_channels for branch in self.model[-1].cv2]
             self.neck_attn = NeckAttention(channels, variant)
+        if variant == "road_risk":
+            self.p3_index = [float(s) for s in self.stride].index(8.0)
+            cfg["risk_loss_weight"] = float(risk_loss_weight if risk_loss_weight is not None
+                                            else cfg.get("risk_loss_weight", 1.0))
+            cfg.setdefault("risk_rule", dict(RISK_RULE))
+            self.risk_loss_weight = cfg["risk_loss_weight"]
+            self.risk_rule = dict(cfg["risk_rule"])
+            self.risk_head = RiskHead(channels[self.p3_index])
         if verbose:
             self.info()
 
@@ -306,6 +392,8 @@ class RoadAwareDetectionModel(DetectionModel):
                 x, logits = attn(x)
                 if logits is not None:
                     _ROAD_LOGITS[self] = logits
+                if getattr(self, "risk_head", None) is not None:
+                    _NECK_FEATS[self] = list(x)  # Detect가 리스트를 제자리에서 바꾸므로 복사
             x = m(x)
             y.append(x if m.i in self.save else None)
         return x
@@ -324,7 +412,65 @@ class RoadAwareDetectionModel(DetectionModel):
             target = F.adaptive_avg_pool2d((img[:, 3:4] > 0.5).float(), logits.shape[-2:])
             road = F.binary_cross_entropy_with_logits(logits.float(), target)
         weighted = (road * img.shape[0] * self.road_loss_weight).reshape(1).to(det_loss.dtype)
-        return torch.cat([det_loss, weighted]), torch.cat([det_items, road.detach().reshape(1).to(det_items.dtype)])
+        loss, items = torch.cat([det_loss, weighted]), torch.cat([det_items, road.detach().reshape(1).to(det_items.dtype)])
+        if getattr(self, "risk_head", None) is None:
+            return loss, items
+        feats = _NECK_FEATS.pop(self, None)
+        risk = det_loss.new_zeros(())
+        if feats is not None and logits is not None and img.shape[1] > 3:
+            risk = self.risk_loss(batch, feats[self.p3_index], logits)
+        weighted = (risk * img.shape[0] * self.risk_loss_weight).reshape(1).to(det_loss.dtype)
+        return torch.cat([loss, weighted]), torch.cat([items, risk.detach().reshape(1).to(items.dtype)])
+
+    def risk_loss(self, batch: dict, feat: torch.Tensor, logits: torch.Tensor) -> torch.Tensor:
+        """증강된 배치의 정답 보행자마다 위험도 head 교차 엔트로피. 정답 등급은 정답 박스 + SegFormer 도로 채널의 규칙 판정."""
+        from eval_risk import risk_levels  # 순환 import 방지
+
+        img = batch["img"]
+        n_img, _, hh, ww = img.shape
+        names = getattr(self, "names", None) or {}
+        ped = next((int(k) for k, v in names.items() if v == "pedestrian"), None)
+        if ped is None:
+            return feat.new_zeros(())
+        cls = batch["cls"].view(-1).to(feat.device)
+        sel = cls == ped
+        if not bool(sel.any()):
+            return feat.new_zeros(())
+        rule = argparse.Namespace(**self.risk_rule)
+        imgsz = getattr(getattr(self, "args", None), "imgsz", None)  # 트레이너가 model.args를 붙인다
+        boxes = (xywh2xyxy(batch["bboxes"].to(feat.device)[sel].float())
+                 * torch.tensor([ww, hh, ww, hh], device=feat.device)).cpu().numpy()
+        bidx = batch["batch_idx"].view(-1).to(feat.device)[sel].long().cpu().numpy()
+        prob = torch.sigmoid(logits.float())
+        prob_in = F.interpolate(prob.detach(), size=(hh, ww), mode="bilinear", align_corners=False)[:, 0].cpu().numpy()
+        road_in = (img[:, 3] > 0.5).cpu().numpy()
+        rng = np.random.default_rng()
+        rois, geos, ys = [], [], []
+        for k in np.unique(bidx):
+            b = boxes[bidx == k]
+            top, left, nh, nw = content_region(batch["ori_shape"][k], (hh, ww), imgsz)
+            mh = max(int(round(MASK_W * nh / nw)), 1)
+            road_gt = cv2.resize(road_in[k, top:top + nh, left:left + nw].astype(np.uint8), (MASK_W, mh),
+                                 interpolation=cv2.INTER_NEAREST).astype(bool)
+            road_pr = cv2.resize(prob_in[k, top:top + nh, left:left + nw], (MASK_W, mh),
+                                 interpolation=cv2.INTER_LINEAR) >= rule.road_thr
+            scale = np.array([left, top, left, top], np.float32), np.array([nw, nh, nw, nh], np.float32)
+            ys.append(risk_levels(np.clip((b - scale[0]) / scale[1], 0, 1), road_gt, rule)["level"].to_numpy())
+            if self.training:  # 탐지 박스 오차 흉내: 폭·높이의 5% 표준편차로 좌표를 흔든다
+                wh = np.tile(b[:, 2:] - b[:, :2], 2)
+                b = b + rng.normal(0, 0.05, b.shape).astype(np.float32) * wh
+                b[:, 2:] = np.maximum(b[:, 2:], b[:, :2] + 2)
+            geos.append(geo_features_rule(np.clip((b - scale[0]) / scale[1], 0, 1), road_pr, rule))
+            rois.append(np.concatenate([np.full((len(b), 1), k, np.float32), b], 1))
+        rois_t = torch.from_numpy(np.concatenate(rois)).float().to(feat.device)
+        geo_t = torch.from_numpy(np.concatenate(geos)).float().to(feat.device)
+        y_t = torch.from_numpy(np.concatenate(ys)).long().to(feat.device)
+        with torch.autocast(device_type=feat.device.type, enabled=False):
+            app, ctx = risk_rois(feat, prob, rois_t, ww)
+            dt = next(self.risk_head.parameters()).dtype  # 학습 중 검증에서는 모델 전체가 half
+            out = self.risk_head(app.to(dt), ctx.to(dt), geo_t.to(dt)).float()
+            w = torch.tensor(RISK_CLASS_WEIGHT, device=feat.device)
+            return F.cross_entropy(out, y_t, weight=w)
 
     @torch.no_grad()
     def predict_road(self, img: torch.Tensor) -> torch.Tensor | None:
@@ -332,6 +478,24 @@ class RoadAwareDetectionModel(DetectionModel):
         self.forward(img)
         logits = _ROAD_LOGITS.pop(self, None)
         return None if logits is None else torch.sigmoid(logits)
+
+
+def geo_features_rule(boxes: np.ndarray, road: np.ndarray, args) -> np.ndarray:
+    """통로 기하 특징 8개 (GEO_NAMES 순서). boxes: (N, 4) 정규화 xyxy, road: (H, W) bool 도로 지도."""
+    from eval_risk import risk_levels
+
+    lv = risk_levels(boxes, road, args)
+    h = boxes[:, 3] - boxes[:, 1]
+    return np.stack([
+        np.minimum(lv["lateral_m"].to_numpy(dtype=float), 10) / 10,
+        np.minimum(lv["edge_dist_m"].to_numpy(dtype=float), 5) / 5,
+        lv["on_road"].to_numpy(dtype=float),
+        lv["on_ego"].to_numpy(dtype=float),
+        np.clip(h * 5, 0, 2),
+        boxes[:, 3],
+        np.abs((boxes[:, 0] + boxes[:, 2]) / 2 - 0.5) * 2,
+        np.full(len(boxes), road.mean()),
+    ], 1).astype(np.float32).reshape(-1, len(GEO_NAMES))
 
 
 # ----------------------------------------------------------------------------- 학습/평가
@@ -345,17 +509,35 @@ class RoadTrainer(DetectionTrainer):
 
     road_variant = "baseline"
     road_loss_weight = 1.0
+    risk_loss_weight = 1.0
+    force_variant = False  # True면 체크포인트(예: road_head best.pt)에서 시작하되 구조는 road_variant로 바꾼다
+    risk_lr_mult = 10.0  # 새로 붙인 위험도 head만 학습률을 높인다 (나머지는 이미 수렴한 가중치의 미세조정)
+
+    def build_optimizer(self, model, name="auto", lr=0.001, momentum=0.9, decay=1e-5, iterations=1e5):
+        opt = super().build_optimizer(model, name, lr, momentum, decay, iterations)
+        head = getattr(de_parallel(model), "risk_head", None)
+        if head is None or self.risk_lr_mult == 1:
+            return opt
+        ids = {id(p) for p in head.parameters()}
+        for g in opt.param_groups:
+            g["params"] = [p for p in g["params"] if id(p) not in ids]
+        base = opt.param_groups[0]["lr"]
+        opt.add_param_group({"params": [p for p in head.parameters() if p.requires_grad],
+                             "lr": base * self.risk_lr_mult, "weight_decay": decay})
+        LOGGER.info(f"{colorstr('road-aware:')} risk head lr x{self.risk_lr_mult} ({len(ids)} tensors)")
+        return opt
 
     def build_dataset(self, img_path, mode="train", batch=None):
         gs = max(int(de_parallel(self.model).stride.max() if self.model else 0), 32)
         return build_road_dataset(self.args, img_path, batch, self.data, mode=mode, rect=mode == "val", stride=gs)
 
     def get_model(self, cfg=None, weights=None, verbose=True):
-        from_ckpt = isinstance(cfg, dict) and "road_variant" in cfg
+        from_ckpt = isinstance(cfg, dict) and "road_variant" in cfg and not self.force_variant
         model = RoadAwareDetectionModel(
             cfg, nc=self.data["nc"], verbose=verbose,
             variant=None if from_ckpt else self.road_variant,
             road_loss_weight=None if from_ckpt else self.road_loss_weight,
+            risk_loss_weight=None if from_ckpt else self.risk_loss_weight,
         )
         if weights:
             model.load(weights, verbose=verbose)
@@ -365,9 +547,11 @@ class RoadTrainer(DetectionTrainer):
                 with torch.no_grad():
                     first[:, 3:] = 0  # 사전학습 RGB 가중치 + 도로 채널 0으로 시작 (처음에는 기준선과 동일)
         self.road_variant = model.road_variant
-        LOGGER.info(f"{colorstr('road-aware:')} variant={model.road_variant} road_loss_weight={model.road_loss_weight}")
+        extra = f" risk_loss_weight={model.risk_loss_weight}" if model.road_variant == "road_risk" else ""
+        LOGGER.info(f"{colorstr('road-aware:')} variant={model.road_variant} road_loss_weight={model.road_loss_weight}{extra}")
         return model
 
     def get_validator(self):
-        self.loss_names = "box_loss", "cls_loss", "dfl_loss", "road_loss"
+        self.loss_names = ("box_loss", "cls_loss", "dfl_loss", "road_loss") + (
+            ("risk_loss",) if self.road_variant == "road_risk" else ())
         return RoadValidator(self.test_loader, save_dir=self.save_dir, args=copy(self.args), _callbacks=self.callbacks)

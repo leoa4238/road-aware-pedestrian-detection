@@ -33,62 +33,19 @@ import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torchvision.ops import roi_align
 
 import rga
+from rga import GEO_NAMES, RISK_INPUTS, RiskHead, geo_features_rule, risk_rois
 from eval_common import split_images
 from eval_risk import (LEVELS, gt_levels, has_road_head, letterbox_batch, match_pairs, prob_to_mask_size,
                        resolve_device, risk_levels)
 from roi_zoom import predict_zoom
 
-GEO_NAMES = ["lateral_m", "edge_dist_m", "on_road", "on_ego", "h_norm", "foot_y", "center_offset", "image_road_ratio"]
-INPUTS = ("app", "ctx", "geo")
+INPUTS = RISK_INPUTS
 
 
-# ----------------------------------------------------------------------------- 모델
-class RiskHead(nn.Module):
-    def __init__(self, c_app: int, n_geo: int = len(GEO_NAMES), use: tuple[str, ...] = INPUTS, n_cls: int = 3):
-        super().__init__()
-        self.use = tuple(use)
-        dim = 0
-        if "app" in self.use:
-            self.app = nn.Sequential(nn.Conv2d(c_app, 64, 3, padding=1, bias=False), nn.BatchNorm2d(64), nn.SiLU(),
-                                     nn.AdaptiveAvgPool2d(2), nn.Flatten(), nn.Linear(256, 128), nn.SiLU())
-            dim += 128
-        if "ctx" in self.use:
-            self.ctx = nn.Sequential(nn.Conv2d(1, 16, 3, padding=1), nn.SiLU(), nn.AdaptiveAvgPool2d(3), nn.Flatten(),
-                                     nn.Linear(144, 32), nn.SiLU())
-            dim += 32
-        if "geo" in self.use:
-            self.geo = nn.Sequential(nn.Linear(n_geo, 32), nn.SiLU(), nn.Linear(32, 32), nn.SiLU())
-            dim += 32
-        self.cls = nn.Sequential(nn.Linear(dim, 128), nn.SiLU(), nn.Dropout(0.2), nn.Linear(128, n_cls))
-
-    def forward(self, app, ctx, geo):
-        parts = []
-        if "app" in self.use:
-            parts.append(self.app(app))
-        if "ctx" in self.use:
-            parts.append(self.ctx(ctx))
-        if "geo" in self.use:
-            parts.append(self.geo(geo))
-        return self.cls(torch.cat(parts, 1))
-
-
-# ----------------------------------------------------------------------------- 특징 추출
 def geo_features(boxes: np.ndarray, road: np.ndarray, args) -> np.ndarray:
-    lv = risk_levels(boxes, road, args)
-    h = boxes[:, 3] - boxes[:, 1]
-    return np.stack([
-        np.minimum(lv["lateral_m"].to_numpy(dtype=float), 10) / 10,
-        np.minimum(lv["edge_dist_m"].to_numpy(dtype=float), 5) / 5,
-        lv["on_road"].to_numpy(dtype=float),
-        lv["on_ego"].to_numpy(dtype=float),
-        np.clip(h * 5, 0, 2),
-        boxes[:, 3],
-        np.abs((boxes[:, 0] + boxes[:, 2]) / 2 - 0.5) * 2,
-        np.full(len(boxes), road.mean()),
-    ], 1).astype(np.float32)
+    return geo_features_rule(boxes, road, args)
 
 
 @torch.no_grad()
@@ -97,20 +54,13 @@ def roi_inputs(feat: torch.Tensor, prob: torch.Tensor, imgsz: int, nh: int, boxe
     """한 batch의 head 입력. feat: P3 특징 (B, C, H/8, W/8), prob: 도로 확률 (B, 1, h, w),
     boxes[k]: 이미지 k의 정규화 xyxy, roads[k]: 이미지 k의 이진 도로 지도 (geo 계산용)."""
     dev = feat.device
-    r_stride = imgsz / prob.shape[-1]
-    rois, crois, geos = [], [], []
+    rois, geos = [], []
     for k, b in enumerate(boxes):
         b = b.astype(np.float32)
-        x1, y1, x2, y2 = b[:, 0] * imgsz, b[:, 1] * nh, b[:, 2] * imgsz, b[:, 3] * nh
-        rois.append(np.stack([np.full(len(b), k), x1, y1, x2, y2], 1))
-        w, h, cx = x2 - x1, y2 - y1, (x1 + x2) / 2
-        wc = np.maximum(3 * w, h)
-        crois.append(np.stack([np.full(len(b), k), cx - wc / 2, y2 - 0.5 * h, cx + wc / 2, y2 + 0.5 * h], 1))
+        rois.append(np.stack([np.full(len(b), k), b[:, 0] * imgsz, b[:, 1] * nh, b[:, 2] * imgsz, b[:, 3] * nh], 1))
         geos.append(geo_features(b, roads[k], args))
-    rois = torch.from_numpy(np.concatenate(rois)).float().to(dev)
-    crois = torch.from_numpy(np.concatenate(crois)).float().to(dev)
-    app = roi_align(feat, rois, 7, 1 / 8, 2, True).half().cpu().numpy()
-    ctx = roi_align(prob, crois, 7, 1 / r_stride, 2, True).half().cpu().numpy()
+    app, ctx = risk_rois(feat, prob, torch.from_numpy(np.concatenate(rois)).float().to(dev), feat.shape[-1] * 8)
+    app, ctx = app.half().cpu().numpy(), ctx.half().cpu().numpy()
     return app, ctx, np.concatenate(geos)
 
 
@@ -255,9 +205,13 @@ def load_head(path: str | Path, dev) -> RiskHead:
 
 def learned_levels(yolo, head_path, images: list[Path], pp: pd.DataFrame, imgsz: int, mask_hw, prob, args,
                    batch: int, device) -> pd.Series:
-    """pp(보행자 예측)의 각 행에 학습형 head의 판정 등급. prob는 쓰지 않고 head 입력은 네트워크에서 다시 뽑는다."""
+    """pp(보행자 예측)의 각 행에 학습형 head의 판정 등급. prob는 쓰지 않고 head 입력은 네트워크에서 다시 뽑는다.
+    head_path=None이면 모델 안의 위험도 head(road_risk 통합 학습)를 쓴다."""
     dev = resolve_device(device)
-    head = load_head(head_path, dev)
+    if head_path is None:  # road_risk 통합 학습 모델: 네트워크 안의 위험도 head
+        head = yolo.model.risk_head.to(dev).eval()
+    else:
+        head = load_head(head_path, dev)
     boxes = {stem: g[["x1", "y1", "x2", "y2"]].to_numpy() for stem, g in pp.groupby("image")}
     rows = {stem: g.index.to_numpy() for stem, g in pp.groupby("image")}
     f = extract(yolo.model, images, boxes, imgsz, mask_hw, args, batch, device)

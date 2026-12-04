@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import time
 from collections import deque
@@ -104,6 +105,9 @@ class FrameModel:
         self.net = YOLO(weights).model.to(self.dev).eval()
         if not has_road_head(self.net):
             raise ValueError("도로 head가 있는 모델(road_head 계열)이 필요합니다")
+        # road_risk 통합 학습 모델이면 네트워크 안의 위험도 head를 쓴다 (--risk-head가 우선). half 변환 전에 float로 복사
+        joint = getattr(self.net, "risk_head", None)
+        self.head = copy.deepcopy(joint).float().eval() if joint is not None else None
         self.half = half and self.dev.type == "cuda"
         if self.half:
             self.net.half()
@@ -114,7 +118,6 @@ class FrameModel:
         self.level = [float(s) for s in det.stride].index(8.0)
         self.store = {}
         det.register_forward_pre_hook(lambda m, inp: self.store.__setitem__("x", list(inp[0])))
-        self.head = None
         if risk_head:
             from risk_head import load_head
             self.head = load_head(risk_head, self.dev)
@@ -356,7 +359,8 @@ def main() -> None:
     p.add_argument("--source", type=Path, required=True, help="영상 파일 또는 이미지 폴더")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--imgsz", type=int, default=896)
-    p.add_argument("--risk-head", default=None, help="학습형 위험도 head (없으면 규칙 판정)")
+    p.add_argument("--risk-head", default=None,
+                   help="학습형 위험도 head (없으면 road_risk 모델은 내장 head, 그 외는 규칙 판정)")
     p.add_argument("--fps", type=float, default=None, help="영상 fps 덮어쓰기 / 이미지 폴더의 fps")
     p.add_argument("--stride", type=int, default=1, help="N 프레임마다 처리")
     p.add_argument("--start", type=float, default=0.0, help="시작 시각 (초)")

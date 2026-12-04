@@ -10,6 +10,11 @@ make_road_masks.py로 <data>/road_masks/ 를 먼저 만들어 두어야 한다.
 비교 실험 순서 (같은 seed):
     baseline -> road_input -> road_head -> cbam -> rga -> rga_boundary
 
+3-task 통합 학습 (탐지 + 도로 + 위험도, 2단계 미세조정): road_head 학습 결과에서 시작한다.
+    python aihub/train_rga.py --data .../dataset.yaml --variant road_risk         --init RUNS/road_head_yolov8s_i896_e50_s0/weights/best.pt --imgsz 896 --epochs 15 --resume
+    위험 등급 규칙이 이미지 하단 가운데를 자차 위치로 보므로 mosaic, 이동, 크기 증강을 끈다 (좌우 뒤집기, 색 증강은 유지).
+    학습률은 미세조정용으로 낮춘다 (AdamW lr0 --lr0, warmup 1 epoch).
+
 작은 객체용 P2 head 구조 (--cfg로 모델 구조를 따로 주고, --model 가중치에서 맞는 층만 가져온다):
     python aihub/train_rga.py --data .../dataset.yaml --variant road_head --cfg yolov8s-p2.yaml         --model yolov8s.pt --imgsz 896 --batch 16 --resume
 """
@@ -35,6 +40,11 @@ def main() -> None:
     parser.add_argument("--cfg", default=None,
                         help="모델 구조 yaml (예: yolov8s-p2.yaml). 주면 --model은 사전학습 가중치로만 쓴다")
     parser.add_argument("--road-loss-weight", type=float, default=1.0, help="도로 분할 보조 손실 가중치")
+    parser.add_argument("--risk-loss-weight", type=float, default=1.0, help="road_risk: 위험도 분류 손실 가중치")
+    parser.add_argument("--init", default=None,
+                        help="road_risk: 시작 가중치 (road_head 학습 결과 best.pt). 없으면 --model에서 시작")
+    parser.add_argument("--lr0", type=float, default=3e-4, help="road_risk 미세조정 학습률 (AdamW)")
+    parser.add_argument("--risk-lr-mult", type=float, default=10.0, help="road_risk: 새 위험도 head의 학습률 배수")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--batch", type=int, default=16)
@@ -53,6 +63,8 @@ def main() -> None:
     lines = [f"path: {args.data.resolve().parent.as_posix()}" if l.startswith("path:") else l for l in lines]
     args.data.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    if args.variant == "road_risk" and not args.init:
+        parser.error("road_risk 는 --init <road_head best.pt> 에서 시작하는 2단계 미세조정입니다")
     arch = Path(args.cfg or args.model).stem
     size = "" if args.imgsz == 640 else f"_i{args.imgsz}"  # 640 실험의 기존 이름은 그대로 둔다
     name = args.name or f"{args.variant}_{arch}{size}_e{args.epochs}_s{args.seed}"
@@ -61,6 +73,17 @@ def main() -> None:
 
     if args.resume and last.exists():
         trainer = RoadTrainer(overrides={"model": str(last), "data": str(args.data), "resume": str(last), **device})
+    elif args.variant == "road_risk":
+        trainer = RoadTrainer(overrides={
+            "model": args.init, "data": str(args.data), "epochs": args.epochs, "imgsz": args.imgsz,
+            "batch": args.batch, "seed": args.seed, "deterministic": True, "workers": args.workers,
+            "fraction": args.fraction, "project": str(args.project), "name": name, "exist_ok": True, **device,
+            "mosaic": 0.0, "close_mosaic": 0, "translate": 0.0, "scale": 0.0, "mixup": 0.0, "copy_paste": 0.0,
+            "optimizer": "AdamW", "lr0": args.lr0, "warmup_epochs": 1.0, "warmup_bias_lr": args.lr0,
+        })
+        trainer.road_variant, trainer.force_variant = "road_risk", True
+        trainer.risk_lr_mult = args.risk_lr_mult
+        trainer.road_loss_weight, trainer.risk_loss_weight = args.road_loss_weight, args.risk_loss_weight
     else:
         trainer = RoadTrainer(overrides={
             "model": args.cfg or args.model, **({"pretrained": args.model} if args.cfg else {}),
@@ -88,6 +111,7 @@ def main() -> None:
     model, _ = attempt_load_one_weight(str(best))
     result = {
         "name": name, "variant": model.road_variant, "road_loss_weight": model.road_loss_weight,
+        "risk_loss_weight": getattr(model, "risk_loss_weight", None), "init": args.init,
         "model": args.model, "cfg": args.cfg, "epochs": args.epochs, "imgsz": args.imgsz, "seed": args.seed,
         "mAP50": float(box.map50), "mAP50_95": float(box.map),
         "per_class_mAP50": {validator.names[int(c)]: float(ap) for c, ap in zip(box.ap_class_index, box.ap50)},
