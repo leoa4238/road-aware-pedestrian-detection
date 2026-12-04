@@ -87,6 +87,8 @@
 |---|---|---|---|
 | 30 | G. Jocher, A. Chaurasia, J. Qiu, *Ultralytics YOLOv8*, 2023. https://github.com/ultralytics/ultralytics | 기준 탐지기 (소프트웨어 인용) | ✅ |
 | 31 | B. Efron, R. J. Tibshirani, *An Introduction to the Bootstrap*, Chapman & Hall, 1993. | 이미지 단위 paired bootstrap 95% 신뢰구간 | ✅ |
+| 33 | K. He, G. Gkioxari, P. Dollár, R. Girshick, "Mask R-CNN," *ICCV*, 2017. | 위험도 head의 RoIAlign 특징 추출 | ✅ |
+| 34 | G. Hinton, O. Vinyals, J. Dean, "Distilling the Knowledge in a Neural Network," arXiv:1503.02531, 2015. | 큰 분할 모델(SegFormer) 기반 위험 등급을 단일 네트워크의 위험도 head로 옮기는 학습 방식의 근거 | ✅ |
 
 ---
 
@@ -98,5 +100,4 @@
 ## 추가로 찾을 것
 - TAAS 최신 연도 도로 폭별·보차 분리 여부별 보행자 사고 통계 (1장)
 - 생활도로 법적·행정적 정의 1차 출처 (국토교통부 지침 등)
-- 위험도 head의 RoI 특징 추출: RoIAlign (He et al., "Mask R-CNN," ICCV 2017) — 구현 후 추가
 - 블랙박스 적용 시 도메인 차이 관련 문헌
