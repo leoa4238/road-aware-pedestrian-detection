@@ -92,6 +92,29 @@ def geo_features(boxes: np.ndarray, road: np.ndarray, args) -> np.ndarray:
 
 
 @torch.no_grad()
+def roi_inputs(feat: torch.Tensor, prob: torch.Tensor, imgsz: int, nh: int, boxes: list[np.ndarray],
+               roads: list[np.ndarray], args) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """한 batch의 head 입력. feat: P3 특징 (B, C, H/8, W/8), prob: 도로 확률 (B, 1, h, w),
+    boxes[k]: 이미지 k의 정규화 xyxy, roads[k]: 이미지 k의 이진 도로 지도 (geo 계산용)."""
+    dev = feat.device
+    r_stride = imgsz / prob.shape[-1]
+    rois, crois, geos = [], [], []
+    for k, b in enumerate(boxes):
+        b = b.astype(np.float32)
+        x1, y1, x2, y2 = b[:, 0] * imgsz, b[:, 1] * nh, b[:, 2] * imgsz, b[:, 3] * nh
+        rois.append(np.stack([np.full(len(b), k), x1, y1, x2, y2], 1))
+        w, h, cx = x2 - x1, y2 - y1, (x1 + x2) / 2
+        wc = np.maximum(3 * w, h)
+        crois.append(np.stack([np.full(len(b), k), cx - wc / 2, y2 - 0.5 * h, cx + wc / 2, y2 + 0.5 * h], 1))
+        geos.append(geo_features(b, roads[k], args))
+    rois = torch.from_numpy(np.concatenate(rois)).float().to(dev)
+    crois = torch.from_numpy(np.concatenate(crois)).float().to(dev)
+    app = roi_align(feat, rois, 7, 1 / 8, 2, True).half().cpu().numpy()
+    ctx = roi_align(prob, crois, 7, 1 / r_stride, 2, True).half().cpu().numpy()
+    return app, ctx, np.concatenate(geos)
+
+
+@torch.no_grad()
 def extract(net, images: list[Path], boxes_by_stem: dict[str, np.ndarray], imgsz: int, mask_hw: tuple[int, int],
             args, batch: int, device) -> dict[str, np.ndarray]:
     """boxes_by_stem의 박스(정규화 xyxy)마다 app/ctx/geo 특징. 반환 배열은 stem 순서 → 박스 순서로 이어 붙인 것."""
@@ -114,21 +137,12 @@ def extract(net, images: list[Path], boxes_by_stem: dict[str, np.ndarray], imgsz
             logits = rga._ROAD_LOGITS.pop(net, None)
             prob = torch.sigmoid(logits.float())
             feat = store["x"][level].float()
-            r_stride = t.shape[-1] / prob.shape[-1]
             maps = prob_to_mask_size(prob, t.shape[-2:], nh, mask_hw)
-            rois, crois = [], []
-            for k, p in enumerate(chunk):
-                b = boxes_by_stem[p.stem].astype(np.float32)
-                x1, y1, x2, y2 = b[:, 0] * imgsz, b[:, 1] * nh, b[:, 2] * imgsz, b[:, 3] * nh
-                rois.append(np.stack([np.full(len(b), k), x1, y1, x2, y2], 1))
-                w, h, cx = x2 - x1, y2 - y1, (x1 + x2) / 2
-                wc = np.maximum(3 * w, h)
-                crois.append(np.stack([np.full(len(b), k), cx - wc / 2, y2 - 0.5 * h, cx + wc / 2, y2 + 0.5 * h], 1))
-                geos.append(geo_features(b, maps[k] >= args.road_thr, args))
-            rois = torch.from_numpy(np.concatenate(rois)).float().to(dev)
-            crois = torch.from_numpy(np.concatenate(crois)).float().to(dev)
-            apps.append(roi_align(feat, rois, 7, 1 / 8, 2, True).half().cpu().numpy())
-            ctxs.append(roi_align(prob, crois, 7, 1 / r_stride, 2, True).half().cpu().numpy())
+            a, c, g = roi_inputs(feat, prob, imgsz, nh, [boxes_by_stem[p.stem] for p in chunk],
+                                 [m >= args.road_thr for m in maps], args)
+            apps.append(a)
+            ctxs.append(c)
+            geos.append(g)
     finally:
         hook.remove()
     order = [(p.stem, j) for p in todo for j in range(len(boxes_by_stem[p.stem]))]

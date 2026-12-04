@@ -22,6 +22,8 @@ ego corridor:
     head     모델 자신의 도로 head 예측 + 규칙 판정 (road_head 계열, 영상만으로 동작)
     learned  모델 자신의 도로 head 예측 + 학습형 위험도 head 판정 (risk_head.py, 제안 방식, --risk-heads 필요)
     seg   SegFormer 마스크 (별도 분할 모델이 필요한 2단계 방식. 정답과 같은 마스크라 도로 부분은 상한값)
+    yolop YOLOP(BDD100K 학습, MIT)의 주행가능영역을 재학습 없이 적용 (기존 다중작업 모델 비교용, torch.hub 'hustvl/yolop',
+          pip install yacs prefetch_generator 필요). 박스는 지정한 모델의 것이라 도로 정보 출처만 바뀐다
 
 평가 (--conf 기준, 예측-정답 IoU >= 0.5 greedy 매칭):
     recall_by_level   정답 등급별 보행자 탐지율 (등급 판정과 무관하게 찾았는지)
@@ -100,15 +102,19 @@ def risk_levels(boxes: np.ndarray, road: np.ndarray, args: argparse.Namespace) -
         c0, c1 = int(np.clip(fx - 0.40 * wp, 0, w - 1)), int(np.clip(fx + 0.40 * wp, 0, w - 1)) + 1
         on_road = bool(road[r0:r1, c0:c1].mean() >= 0.2)
         on_ego = bool(comp[r0:r1, c0:c1].mean() >= 0.2)
-        lateral = abs(fx - center[int(np.clip(fy, 0, h - 1))]) / hp * args.ped_height if center is not None else np.inf
+        # 부호 있는 가로 거리: + 는 통로 중심선의 오른쪽 (영상 추적에서 통로로 다가오는지 판단할 때 쓴다)
+        lat_signed = (fx - center[int(np.clip(fy, 0, h - 1))]) / hp * args.ped_height if center is not None else np.inf
+        lateral = abs(lat_signed)
         edge_dist = float(dt[r0:r1, c0:c1].min()) / hp * args.ped_height if dt is not None else np.inf
         path = on_ego and lateral <= args.lat_m
         edge = (not path) and (on_road or edge_dist <= args.edge_m)
         near = (y2 - y1) >= args.near_h
         level = 2 if (path and near) else 1 if ((path and not near) or (edge and near)) else 0
         rows.append({"on_road": on_road, "on_ego": on_ego, "lateral_m": round(float(lateral), 3),
-                     "edge_dist_m": round(edge_dist, 3), "path": path, "edge": edge, "near": near, "level": level})
-    return pd.DataFrame(rows, columns=["on_road", "on_ego", "lateral_m", "edge_dist_m", "path", "edge", "near", "level"])
+                     "lateral_signed_m": round(float(lat_signed), 3), "edge_dist_m": round(edge_dist, 3),
+                     "path": path, "edge": edge, "near": near, "level": level})
+    return pd.DataFrame(rows, columns=["on_road", "on_ego", "lateral_m", "lateral_signed_m", "edge_dist_m",
+                                       "path", "edge", "near", "level"])
 
 
 def seg_road(img_path: Path) -> np.ndarray | None:
@@ -159,6 +165,32 @@ def head_road_maps(yolo, images: list[Path], imgsz: int, out_hw: tuple[int, int]
         t, nh = letterbox_batch([cv2.imread(str(p)) for p in chunk], imgsz, dev)
         for p, pr in zip(chunk, prob_to_mask_size(net.predict_road(t), t.shape[-2:], nh, out_hw)):
             out[p.stem] = pr
+    return out
+
+
+@torch.no_grad()
+def yolop_road_maps(images: list[Path], out_hw: tuple[int, int], batch: int, device: str | None) -> dict[str, np.ndarray]:
+    """YOLOP 주행가능영역 확률 (out_hw 크기, float32). YOLOP 학습과 같은 전처리: RGB, 가로 640, 위아래 대칭 114 패딩, ImageNet 정규화."""
+    dev = resolve_device(device)
+    m = torch.hub.load("hustvl/yolop", "yolop", pretrained=True, trust_repo=True).to(dev).eval()
+    mean = torch.tensor([0.485, 0.456, 0.406], device=dev).view(1, 3, 1, 1)
+    std = torch.tensor([0.229, 0.224, 0.225], device=dev).view(1, 3, 1, 1)
+    out = {}
+    for i in range(0, len(images), batch):
+        chunk = images[i:i + batch]
+        ims = [cv2.imread(str(p)) for p in chunk]
+        h0, w0 = ims[0].shape[:2]
+        nh = int(round(h0 * 640 / w0))
+        ph = int(math.ceil(nh / 32) * 32)
+        top = (ph - nh) // 2
+        x = np.full((len(ims), ph, 640, 3), 114, np.uint8)
+        for k, im in enumerate(ims):
+            x[k, top:top + nh] = cv2.resize(im, (640, nh), interpolation=cv2.INTER_AREA)
+        t = torch.from_numpy(np.ascontiguousarray(x[..., ::-1])).permute(0, 3, 1, 2).to(dev).float() / 255
+        da = m((t - mean) / std)[1]  # (B, 2, ph, 640) 채널별 sigmoid, 1 = 주행가능
+        prob = (da[:, 1] / (da[:, 0] + da[:, 1] + 1e-6))[:, top:top + nh].cpu().numpy()
+        for p, pr in zip(chunk, prob):
+            out[p.stem] = cv2.resize(pr, (out_hw[1], out_hw[0]), interpolation=cv2.INTER_LINEAR)
     return out
 
 
@@ -250,7 +282,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--models", nargs="*", default=[],
-                        help="가중치@추론크기[:head|:seg|:learned] 여러 개, 첫 번째가 비교 기준. 생략하면 :head 가능 모델은 head")
+                        help="가중치@추론크기[:head|:seg|:learned|:yolop] 여러 개, 첫 번째가 비교 기준. 생략하면 :head 가능 모델은 head")
     parser.add_argument("--risk-heads", nargs="*", default=[],
                         help=":learned 모델에 붙일 학습형 위험도 head 체크포인트들 (risk_head.py train 출력). 각각 한 줄씩 평가")
     parser.add_argument("--split", default="test")
@@ -299,6 +331,7 @@ def main() -> None:
 
     summary, rec_rows, conf_rows, boot = [], [], [], []
     warned_all = {}
+    yolop_prob = None
     for spec in args.models:
         w, _, rest = spec.rpartition("@") if "@" in spec else (spec, "", "640")
         sz, _, src = rest.partition(":")
@@ -314,8 +347,13 @@ def main() -> None:
         pp = preds[preds["cls"] == "pedestrian"].sort_values("conf", ascending=False).reset_index(drop=True)
         pp["gt_idx"] = match_pairs(pp, peds, 0.5)
 
-        if src in ("head", "learned"):
-            prob = head_road_maps(yolo, images, imgsz, mask_hw, args.batch, args.device)
+        if src in ("head", "learned", "yolop"):
+            if src == "yolop":
+                if yolop_prob is None:  # 모델이 여러 개여도 한 번만 계산
+                    yolop_prob = yolop_road_maps(images, mask_hw, args.batch, args.device)
+                prob = yolop_prob
+            else:
+                prob = head_road_maps(yolo, images, imgsz, mask_hw, args.batch, args.device)
             road_maps = {k: v >= args.road_thr for k, v in prob.items()}
             ious = [(road_maps[k] & seg_maps[k]).sum() / max((road_maps[k] | seg_maps[k]).sum(), 1)
                     for k in seg_maps if k in road_maps]
