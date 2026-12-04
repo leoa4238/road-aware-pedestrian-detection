@@ -1,0 +1,369 @@
+"""주행가능영역 기반 위험 등급(위험/주의/안전)을 정의하고, 모델이 위험 보행자를 얼마나 찾고 맞게 판정하는지 평가한다.
+
+생활도로에서는 보행자의 약 68%가 차도 위에 있어 "도로 위 = 위험"으로는 구분력이 없다 (compare_risk_definitions.py).
+그래서 주행가능영역에서 자차가 지나갈 통로(ego corridor)를 뽑고, 통로 중심선까지의 가로 거리(m)와
+보행자 크기(거리)를 함께 써서 3단계로 나눈다. 고정 사다리꼴 대신 도로 형태를 따르므로 굽은 길·카메라가 달라도 쓸 수 있다.
+
+ego corridor:
+    도로 마스크(1=도로)를 열림 연산으로 다듬고, 이미지 하단 가운데(아래 15%, 가운데 50% 폭)에 가장 많이 걸친 연결 영역.
+    각 행의 corridor 픽셀 평균 x를 그 행의 통로 중심선으로 쓴다 (도로가 끝나는 위쪽은 가장 위 행의 값).
+
+보행자별 판정 (발 = bbox 하단 중앙, 거리 단위 m = 픽셀 / bbox 높이 * 보행자 키 1.7m):
+    path   발 주변 바닥 창이 corridor 위 (창의 20% 이상)이고, 통로 중심선에서 가로 거리 <= --lat-m (기본 2m)
+    edge   path가 아니면서 발이 도로 위이거나 도로에서 --edge-m (기본 1m) 이내 (도로 가장자리, 골목 입구, 주차 공간)
+    near   bbox 높이 / 이미지 높이 >= --near-h (기본 0.10, 약 15m 이내)
+
+    위험(2)  path & near                         지금 경로 위, 가까움 -> 즉시 대응
+    주의(1)  (path & ~near) | (edge & near)      경로 위지만 멀거나, 가까운 도로 가장자리 -> 조기 경보 대상
+    안전(0)  그 외
+
+정답 위험 등급 = 정답 박스 + SegFormer 도로 마스크(road_masks/). 모델 판정 = 예측 박스 + 도로 지도.
+도로 지도 출처 (모델 지정 뒤 :head 또는 :seg):
+    head  모델 자신의 도로 head 예측 (road_head 계열, 영상만으로 동작. 제안 방식)
+    seg   SegFormer 마스크 (별도 분할 모델이 필요한 2단계 방식. 정답과 같은 마스크라 도로 부분은 상한값)
+
+평가 (--conf 기준, 예측-정답 IoU >= 0.5 greedy 매칭):
+    recall_by_level   정답 등급별 보행자 탐지율 (등급 판정과 무관하게 찾았는지)
+    warn_k            경보 성능. k=2: 위험만, k=1: 위험+주의
+                      recall    = 정답 등급 >= k 인 보행자 중, 매칭된 예측도 등급 >= k 로 판정된 비율
+                      precision = 등급 >= k 로 판정한 예측 중, 매칭된 정답 등급도 >= k 인 비율 (나머지는 오경보)
+                      AP50      = 등급 >= k 판정 예측을 신뢰도 순으로 정렬한 AP (기준값에 무관한 요약)
+    confusion         매칭된 보행자의 정답 등급 x 판정 등급, 판정 정확도
+    road_IoU          head 도로 예측과 SegFormer 마스크의 이미지 평균 IoU
+    bootstrap         첫 번째 모델 대비 경보 recall 차이의 95% 구간 (이미지 단위 재표본)
+    validity          시나리오 그룹별 정답 등급 분포 (횡단/차도 시나리오에서 위험·주의 비율이 높아야 함)
+
+예시:
+    python aihub/eval_risk.py --data D:/nonmoon/work/data/aihub_f --out D:/nonmoon/work/results/risk_eval \\
+        --models runs/baseline_yolov8s_e50_s0/weights/best.pt@640 \\
+                 runs/baseline_yolov8s_i896_e50_s0/weights/best.pt@896 \\
+                 runs/road_head_yolov8s-p2_i896_e50_s0/weights/best.pt@896:seg \\
+                 runs/road_head_yolov8s-p2_i896_e50_s0/weights/best.pt@896:head
+    정의만 확인 (모델 없이 정답 등급 분포와 예시 그림):
+    python aihub/eval_risk.py --data D:/nonmoon/work/data/aihub_f --examples 30
+"""
+from __future__ import annotations
+
+import argparse
+import math
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn.functional as F
+
+from compare_risk_definitions import scenario_code, scenario_group
+from eval_common import average_precision, iou_matrix, load_gt, split_images
+from eval_path_recall import paired_bootstrap
+from roi_zoom import mask_path, predict_zoom
+
+LEVELS = {0: "안전", 1: "주의", 2: "위험"}
+
+
+# ----------------------------------------------------------------------------- 위험 등급 정의
+def ego_corridor(road: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
+    """road: (H, W) bool. 반환: (corridor bool, 행별 중심 x 픽셀 또는 None)."""
+    h, w = road.shape
+    r = cv2.morphologyEx(road.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n, lab = cv2.connectedComponents(r)
+    if n <= 1:
+        return np.zeros_like(road), None
+    band = lab[int(0.85 * h):, w // 4: 3 * w // 4]
+    counts = np.bincount(band.ravel(), minlength=n)
+    counts[0] = 0
+    if counts.max() == 0:
+        return np.zeros_like(road), None
+    comp = lab == int(counts.argmax())
+    cnt = comp.sum(1)
+    rows = np.where(cnt > 0)[0]
+    center = np.full(h, np.nan)
+    center[rows] = (comp[rows] * np.arange(w)).sum(1) / cnt[rows]
+    # 중간에 빈 행은 위아래로 보간, 도로가 끝난 위쪽은 가장 위 행 값, 아래쪽은 가장 아래 행 값
+    center = np.interp(np.arange(h), rows, center[rows])
+    return comp, center
+
+
+def risk_levels(boxes: np.ndarray, road: np.ndarray, args: argparse.Namespace) -> pd.DataFrame:
+    """boxes: (N, 4) 정규화 xyxy. road: (H, W) bool 도로 지도. 보행자별 판정 요소와 등급."""
+    h, w = road.shape
+    comp, center = ego_corridor(road)
+    dt = cv2.distanceTransform((~road).astype(np.uint8), cv2.DIST_L2, 3) if road.any() else None
+    rows = []
+    for x1, y1, x2, y2 in boxes:
+        fx, fy = (x1 + x2) / 2 * w, y2 * h
+        hp, wp = max((y2 - y1) * h, 1.0), max((x2 - x1) * w, 1.0)
+        # SegFormer는 발 픽셀 자체를 person으로 칠하므로 발 주변 바닥 창으로 판단 (make_road_masks.py와 같은 창)
+        r0, r1 = int(np.clip(fy - 0.05 * hp, 0, h - 1)), int(np.clip(fy + 0.10 * hp, 0, h - 1)) + 1
+        c0, c1 = int(np.clip(fx - 0.40 * wp, 0, w - 1)), int(np.clip(fx + 0.40 * wp, 0, w - 1)) + 1
+        on_road = bool(road[r0:r1, c0:c1].mean() >= 0.2)
+        on_ego = bool(comp[r0:r1, c0:c1].mean() >= 0.2)
+        lateral = abs(fx - center[int(np.clip(fy, 0, h - 1))]) / hp * args.ped_height if center is not None else np.inf
+        edge_dist = float(dt[r0:r1, c0:c1].min()) / hp * args.ped_height if dt is not None else np.inf
+        path = on_ego and lateral <= args.lat_m
+        edge = (not path) and (on_road or edge_dist <= args.edge_m)
+        near = (y2 - y1) >= args.near_h
+        level = 2 if (path and near) else 1 if ((path and not near) or (edge and near)) else 0
+        rows.append({"on_road": on_road, "on_ego": on_ego, "lateral_m": round(float(lateral), 3),
+                     "edge_dist_m": round(edge_dist, 3), "path": path, "edge": edge, "near": near, "level": level})
+    return pd.DataFrame(rows, columns=["on_road", "on_ego", "lateral_m", "edge_dist_m", "path", "edge", "near", "level"])
+
+
+def seg_road(img_path: Path) -> np.ndarray | None:
+    m = cv2.imread(str(mask_path(img_path)), cv2.IMREAD_GRAYSCALE)
+    return None if m is None else m.reshape(m.shape[:2]) == 1  # ultralytics imread는 흑백도 (H, W, 1)
+
+
+# ----------------------------------------------------------------------------- 모델 도로 head
+@torch.no_grad()
+def head_road_maps(yolo, images: list[Path], imgsz: int, out_hw: tuple[int, int], batch: int,
+                   device: str | None) -> dict[str, np.ndarray]:
+    """모델 도로 head의 도로 확률 (out_hw 크기, float32). 학습 때와 같이 가로를 imgsz로 맞추고 아래를 114로 채운다."""
+    net = yolo.model
+    if not hasattr(net, "predict_road") or getattr(net, "neck_attn", None) is None or net.neck_attn.road_head is None:
+        raise ValueError("이 모델에는 도로 head가 없습니다 (:seg 를 쓰세요)")
+    dev = torch.device(device if device not in (None, "") else ("cuda" if torch.cuda.is_available() else "cpu"))
+    if str(dev).isdigit():
+        dev = torch.device(f"cuda:{dev}")
+    net.to(dev).eval()
+    out = {}
+    for i in range(0, len(images), batch):
+        chunk = images[i:i + batch]
+        imgs = [cv2.imread(str(p)) for p in chunk]
+        h0, w0 = imgs[0].shape[:2]
+        nh = int(round(h0 * imgsz / w0))
+        ph = int(math.ceil(nh / 32) * 32)
+        x = np.full((len(imgs), ph, imgsz, 3), 114, np.uint8)
+        for k, im in enumerate(imgs):
+            x[k, :nh] = cv2.resize(im, (imgsz, nh), interpolation=cv2.INTER_LINEAR)
+        t = torch.from_numpy(np.ascontiguousarray(x[..., ::-1])).permute(0, 3, 1, 2).to(dev).float() / 255
+        prob = net.predict_road(t)
+        prob = F.interpolate(prob.float(), size=(ph, imgsz), mode="bilinear", align_corners=False)[:, 0, :nh]
+        for p, pr in zip(chunk, prob.cpu().numpy()):
+            out[p.stem] = cv2.resize(pr, (out_hw[1], out_hw[0]), interpolation=cv2.INTER_LINEAR)
+    return out
+
+
+# ----------------------------------------------------------------------------- 매칭과 지표
+def match_pairs(preds: pd.DataFrame, gt: pd.DataFrame, iou_thr: float = 0.5) -> np.ndarray:
+    """preds(conf 내림차순 정렬된 상태)의 각 행에 매칭된 gt 인덱스 라벨, 없으면 -1. 이미지별 greedy."""
+    pair = np.full(len(preds), -1, dtype=np.int64)
+    pos = {k: np.asarray(v) for k, v in preds.groupby("image").indices.items()}
+    for image, g in gt.groupby("image"):
+        p_pos = pos.get(image)
+        if p_pos is None:
+            continue
+        ious = iou_matrix(preds.iloc[p_pos][["x1", "y1", "x2", "y2"]].to_numpy(), g[["x1", "y1", "x2", "y2"]].to_numpy())
+        taken = np.zeros(len(g), dtype=bool)
+        for row, pi in enumerate(p_pos):  # p_pos는 conf 내림차순
+            cand = np.where(~taken & (ious[row] >= iou_thr))[0]
+            if len(cand):
+                best = cand[np.argmax(ious[row, cand])]
+                taken[best] = True
+                pair[pi] = g.index[best]
+    return pair
+
+
+def warn_metrics(pp: pd.DataFrame, peds: pd.DataFrame, k: int, thr: float) -> tuple[dict, pd.Series]:
+    """pp: 보행자 예측 (conf 내림차순, pred_level, gt_idx). 등급 >= k 경보의 recall/precision/AP50."""
+    gt_level = peds["level"]
+    target = gt_level >= k
+    alarm = pp[pp["pred_level"] >= k]
+    hit = alarm["gt_idx"].map(lambda g: g >= 0 and gt_level.get(g, -1) >= k).to_numpy(dtype=bool)
+    ap = average_precision(hit, int(target.sum()))
+    at = alarm["conf"].to_numpy() >= thr
+    warned = pd.Series(False, index=peds.index)
+    warned[alarm.loc[at & hit, "gt_idx"].to_numpy()] = True
+    return {"n_target": int(target.sum()), "recall": float(warned[target].mean()) if target.any() else np.nan,
+            "precision": float(hit[at].mean()) if at.any() else np.nan, "false_alarms": int((~hit[at]).sum()),
+            "AP50": ap}, warned
+
+
+# ----------------------------------------------------------------------------- 예시 그림
+def draw_examples(peds: pd.DataFrame, images: list[Path], out: Path, n: int, seed: int) -> None:
+    """정답 등급과 ego corridor를 그린 예시 (정의가 눈으로 보기에 타당한지 확인용, 로컬에서만 볼 것)."""
+    out.mkdir(parents=True, exist_ok=True)
+    by_stem = {p.stem: p for p in images}
+    stems = [s for s in peds["image"].unique() if s in by_stem]
+    rng = np.random.default_rng(seed)
+    colors = {0: (0, 200, 0), 1: (0, 200, 255), 2: (0, 0, 255)}
+    for stem in rng.choice(stems, size=min(n, len(stems)), replace=False):
+        img = cv2.imread(str(by_stem[stem]))
+        road = seg_road(by_stem[stem])
+        if img is None or road is None:
+            continue
+        h, w = img.shape[:2]
+        comp, center = ego_corridor(road)
+        overlay = img.copy()
+        overlay[cv2.resize(comp.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0] = (255, 120, 0)
+        img = cv2.addWeighted(overlay, 0.3, img, 0.7, 0)
+        if center is not None:
+            ys = np.arange(len(center))
+            pts = np.stack([center * w / road.shape[1], ys * h / road.shape[0]], 1).astype(np.int32)
+            cv2.polylines(img, [pts], False, (255, 255, 0), 2)
+        for r in peds[peds["image"] == stem].itertuples():
+            p1, p2 = (int(r.x1 * w), int(r.y1 * h)), (int(r.x2 * w), int(r.y2 * h))
+            cv2.rectangle(img, p1, p2, colors[r.level], 2)
+            cv2.putText(img, f"L{r.level} {r.lateral_m:.1f}m", (p1[0], max(p1[1] - 4, 10)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, colors[r.level], 1, cv2.LINE_AA)
+        cv2.imwrite(str(out / f"{stem}.jpg"), img)
+
+
+# ----------------------------------------------------------------------------- main
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--models", nargs="*", default=[],
+                        help="가중치@추론크기[:head|:seg] 여러 개, 첫 번째가 비교 기준. 생략하면 :head 가능 모델은 head")
+    parser.add_argument("--split", default="test")
+    parser.add_argument("--conf", type=float, default=0.25)
+    parser.add_argument("--lat-m", type=float, default=2.0, help="통로 중심선에서 path로 보는 가로 거리 (m)")
+    parser.add_argument("--edge-m", type=float, default=1.0, help="도로에서 이 거리(m) 이내면 가장자리")
+    parser.add_argument("--near-h", type=float, default=0.10, help="가까움 기준: bbox 높이 / 이미지 높이")
+    parser.add_argument("--ped-height", type=float, default=1.7)
+    parser.add_argument("--road-thr", type=float, default=0.5, help="도로 head 확률 이진화 기준")
+    parser.add_argument("--batch", type=int, default=8)
+    parser.add_argument("--device", default=None)
+    parser.add_argument("--boot", type=int, default=2000)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--examples", type=int, default=0, help="정답 등급 예시 그림 수")
+    parser.add_argument("--out", type=Path, default=None)
+    args = parser.parse_args()
+    out = args.out or args.data / "eval" / "risk_eval"
+    out.mkdir(parents=True, exist_ok=True)
+
+    images = split_images(args.data, args.split)
+    gt = load_gt(args.data, args.split)
+    peds = gt[gt["cls"] == "pedestrian"].copy()
+
+    # 정답 등급: 정답 박스 + SegFormer 도로 마스크
+    by_stem = {p.stem: p for p in images}
+    seg_maps, parts = {}, []
+    for stem, g in peds.groupby("image"):
+        road = seg_road(by_stem[stem]) if stem in by_stem else None
+        if road is None:
+            continue
+        seg_maps[stem] = road
+        lv = risk_levels(g[["x1", "y1", "x2", "y2"]].to_numpy(), road, args)
+        lv.index = g.index
+        parts.append(lv)
+    peds = peds.join(pd.concat(parts), how="inner")
+    mask_hw = next(iter(seg_maps.values())).shape
+
+    meta = pd.read_csv(args.data / "images.csv", usecols=["image", "scenario"])
+    meta["image"] = meta["image"].astype(str)
+    peds = peds.reset_index().merge(meta.drop_duplicates("image"), on="image", how="left").set_index("index")
+    peds["scenario_group"] = peds["scenario"].map(scenario_code).map(scenario_group)
+
+    dist = peds["level"].map(LEVELS).value_counts().reindex(LEVELS.values()).fillna(0).astype(int)
+    print(f"[정답 등급] {args.split}: 보행자 {len(peds)}명  " + "  ".join(f"{k} {v} ({v / len(peds):.1%})" for k, v in dist.items()))
+    validity = (pd.crosstab(peds["scenario_group"], peds["level"].map(LEVELS), normalize="index")
+                .reindex(columns=list(LEVELS.values()), fill_value=0).round(3))
+    validity["n"] = peds["scenario_group"].value_counts()
+    print("\n== 시나리오 그룹별 정답 등급 비율 (crossing_or_in_road에서 위험·주의가 높아야 타당) ==")
+    print(validity.to_string())
+    validity.to_csv(out / "validity_by_scenario.csv", encoding="utf-8-sig")
+    if args.examples:
+        draw_examples(peds, images, out / "examples", args.examples, args.seed)
+        print(f"[examples] {out / 'examples'}")
+
+    if not args.models:
+        peds.to_csv(out / "pedestrians_gt_level.csv", encoding="utf-8-sig")
+        return
+
+    from ultralytics import YOLO
+
+    summary, rec_rows, conf_rows, boot = [], [], [], []
+    warned_all = {}
+    for spec in args.models:
+        w, _, rest = spec.rpartition("@") if "@" in spec else (spec, "", "640")
+        sz, _, src = rest.partition(":")
+        imgsz = int(sz)
+        yolo = YOLO(w)
+        has_head = getattr(getattr(yolo.model, "neck_attn", None), "road_head", None) is not None
+        src = src or ("head" if has_head else "seg")
+        wp = Path(w)
+        label = f"{wp.parent.parent.name if wp.parent.name == 'weights' else wp.stem}@{imgsz}:{src}"
+
+        preds, _ = predict_zoom(yolo, images, "full", imgsz=imgsz, batch=args.batch, device=args.device)
+        pp = preds[preds["cls"] == "pedestrian"].sort_values("conf", ascending=False).reset_index(drop=True)
+        pp["gt_idx"] = match_pairs(pp, peds, 0.5)
+
+        if src == "head":
+            prob = head_road_maps(yolo, images, imgsz, mask_hw, args.batch, args.device)
+            road_maps = {k: v >= args.road_thr for k, v in prob.items()}
+            ious = [(road_maps[k] & seg_maps[k]).sum() / max((road_maps[k] | seg_maps[k]).sum(), 1)
+                    for k in seg_maps if k in road_maps]
+            road_iou = float(np.mean(ious))
+        else:
+            road_maps = {p.stem: seg_road(p) for p in images}
+            road_iou = np.nan
+
+        lv = []
+        for stem, g in pp.groupby("image"):
+            road = road_maps.get(stem)
+            if road is None:
+                road = np.zeros(mask_hw, dtype=bool)
+            r = risk_levels(g[["x1", "y1", "x2", "y2"]].to_numpy(), road, args)
+            r.index = g.index
+            lv.append(r["level"])
+        pp["pred_level"] = pd.concat(lv) if lv else pd.Series(dtype=int)
+
+        at = pp["conf"] >= args.conf
+        detected = pd.Series(False, index=peds.index)
+        detected[pp.loc[at & (pp["gt_idx"] >= 0), "gt_idx"].to_numpy()] = True
+        for lvl, name in LEVELS.items():
+            m = peds["level"] == lvl
+            rec_rows.append({"model": label, "gt_level": name, "n": int(m.sum()),
+                             "det_recall": round(float(detected[m].mean()), 4) if m.any() else np.nan})
+
+        row = {"model": label, "road_IoU": round(road_iou, 4) if road_iou == road_iou else np.nan}
+        warned_all[label] = {}
+        for k, kname in [(2, "위험"), (1, "위험+주의")]:
+            mtr, warned = warn_metrics(pp, peds, k, args.conf)
+            warned_all[label][k] = warned
+            row.update({f"{kname}_n": mtr["n_target"], f"{kname}_recall": round(mtr["recall"], 4),
+                        f"{kname}_precision": round(mtr["precision"], 4), f"{kname}_false_alarms": mtr["false_alarms"],
+                        f"{kname}_AP50": round(mtr["AP50"], 4)})
+        matched = pp[at & (pp["gt_idx"] >= 0)]
+        cm = pd.crosstab(peds.loc[matched["gt_idx"], "level"].to_numpy(), matched["pred_level"].to_numpy())
+        cm = cm.reindex(index=list(LEVELS), columns=list(LEVELS), fill_value=0)
+        row["level_accuracy"] = round(float(np.trace(cm.to_numpy()) / max(cm.to_numpy().sum(), 1)), 4)
+        for g_l in LEVELS:
+            for p_l in LEVELS:
+                conf_rows.append({"model": label, "gt": LEVELS[g_l], "pred": LEVELS[p_l], "n": int(cm.loc[g_l, p_l])})
+        summary.append(row)
+        print(f"[done] {label}: " + ", ".join(f"{k}={v}" for k, v in row.items() if k != "model"))
+
+    base = list(warned_all)[0]
+    for s in list(warned_all)[1:]:
+        for k, kname in [(2, "위험"), (1, "위험+주의")]:
+            m = peds["level"] >= k
+            pt, lo, hi = paired_bootstrap(peds, warned_all[base][k], warned_all[s][k], m, args.boot, args.seed)
+            boot.append({"vs": base, "model": s, "target": kname, "n": int(m.sum()), "recall_diff": round(pt, 4),
+                         "ci95_low": round(lo, 4), "ci95_high": round(hi, 4), "significant": bool(lo > 0 or hi < 0)})
+
+    summ = pd.DataFrame(summary)
+    rec = pd.DataFrame(rec_rows).pivot_table(index=["gt_level", "n"], columns="model", values="det_recall", sort=False)
+    print(f"\n== 정답 등급별 보행자 탐지율 (conf >= {args.conf}) ==")
+    print(rec[list(warned_all)].round(3).to_string())
+    print(f"\n== 위험 보행자 경보 성능 (conf >= {args.conf}) ==")
+    print(summ.set_index("model").T.to_string())
+    cmat = pd.DataFrame(conf_rows)
+    for m in warned_all:
+        print(f"\n-- 등급 판정 혼동행렬 {m} (행: 정답, 열: 판정) --")
+        print(cmat[cmat["model"] == m].pivot_table(index="gt", columns="pred", values="n", sort=False).to_string())
+    if boot:
+        print(f"\n-- {base} 대비 경보 recall 차이 (95% bootstrap) --")
+        print(pd.DataFrame(boot).drop(columns="vs").to_string(index=False))
+        pd.DataFrame(boot).to_csv(out / "bootstrap.csv", index=False, encoding="utf-8-sig")
+    summ.to_csv(out / "summary.csv", index=False, encoding="utf-8-sig")
+    rec.to_csv(out / "recall_by_level.csv", encoding="utf-8-sig")
+    cmat.to_csv(out / "confusion.csv", index=False, encoding="utf-8-sig")
+    peds.to_csv(out / "pedestrians_gt_level.csv", encoding="utf-8-sig")
+    print(f"\n[saved] {out}")
+
+
+if __name__ == "__main__":
+    main()
