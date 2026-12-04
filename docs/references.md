@@ -1,0 +1,101 @@
+# 참고문헌 정리
+
+논문 「생활도로 환경에서 주행가능영역 정보를 활용한 위험 보행자 탐지 모델」에 인용할 문헌.
+논문의 장과 주장별로 묶고, 각 문헌을 **무엇의 근거로 쓰는지**를 함께 적는다.
+
+서지 상태:
+- ✅ 검색으로 저자·제목·학회/저널·연도를 확인함 (쪽수가 있으면 쪽수까지)
+- ⚠ 일부 정보(저자, 권호, 쪽수)를 확인해야 함. 최종본 전에 원문 또는 DBLP/Google Scholar로 확인할 것
+- 수치를 인용하는 문헌은 **원문 표·본문에서 수치를 다시 확인**한 뒤 쓴다 (지금은 초록·요약 기준)
+
+마지막 정리: 2026-12-04
+
+---
+
+## 1장. 서론: 생활도로 보행자 안전의 필요성
+
+| # | 문헌 | 인용 목적 | 상태 |
+|---|---|---|---|
+| 1 | 한국교통연구원(KOTI), 「보행자 최우선 교통환경 조성방안: 생활밀착형 도로를 중심으로」 | 폭 9m 미만 도로 사망사고 비율 54.0%, 보차 미분리 도로 보행자 사망사고 비율 74.9% (2019) | ⚠ 발행연도·보고서 번호 확인 |
+| 2 | 국토연구원, KRIHS Policy Brief No.463, 2014 | 9m 미만 도로 사망자 비율 57.4% (2012) | ⚠ 제목·저자 확인 |
+| 3 | 도로교통공단 TAAS 교통사고분석시스템 | **최신 연도 통계는 여기서 직접 뽑아 1·2를 대체 또는 보강** | 할 일 |
+| 4 | B. Rosén, U. Sander, "Pedestrian fatality risk as a function of car impact speed," *Accident Analysis & Prevention*, vol. 41, no. 3, pp. 536–542, 2009. | 충돌 속도 50km/h는 30km/h보다 사망 위험 5배 이상 → 조기 탐지·감속의 필요성 | ⚠ 쪽수 확인 |
+| 5 | AI-Hub, 「058. 생활도로 객체인식 자율주행 데이터」, 한국지능정보사회진흥원(NIA) | 사용 데이터셋. **이용약관상 출처 표기 의무** | ⚠ 공개 연도, 구축 기관 확인 |
+
+## 2장. 관련 연구
+
+### 2.1 원거리·소형 보행자 탐지의 어려움
+
+| # | 문헌 | 인용 목적 | 상태 |
+|---|---|---|---|
+| 6 | P. Dollár, C. Wojek, B. Schiele, P. Perona, "Pedestrian Detection: An Evaluation of the State of the Art," *IEEE TPAMI*, vol. 34, no. 4, pp. 743–761, 2012. | 원거리(저해상도) 보행자에서 탐지 성능이 크게 떨어짐 | ✅ (쪽수 ⚠) |
+| 7 | "Too Far to See? Not Really! — Pedestrian Detection with Scale-aware Localization Policy," arXiv:1709.00235, 2017. | 원거리 보행자를 별도 문제로 다룬 연구 | ⚠ 저자·게재처 확인 |
+| 8 | T.-Y. Lin, P. Dollár, R. Girshick, K. He, B. Hariharan, S. Belongie, "Feature Pyramid Networks for Object Detection," *CVPR*, 2017. | 다중 스케일 특징 피라미드. **P2(1/4 스케일) 검출 분기 도입의 근거** | ✅ |
+
+### 2.2 장면 맥락·분할 정보를 이용한 탐지 (도로 정보로 탐지를 강화하려는 접근)
+
+| # | 문헌 | 인용 목적 | 상태 |
+|---|---|---|---|
+| 9 | A. Torralba, "Contextual Priming for Object Detection," *IJCV*, vol. 53, no. 2, 2003. | 장면 맥락이 탐지를 돕는다는 고전 근거 | ✅ (쪽수 ⚠) |
+| 10 | A. Shrivastava, A. Gupta, "Contextual Priming and Feedback for Faster R-CNN," *ECCV*, 2016. | 분할 결과로 탐지기를 priming | ✅ |
+| 11 | G. Brazil, X. Yin, X. Liu, "Illuminating Pedestrians via Simultaneous Detection & Segmentation," *ICCV*, 2017. (SDS-RCNN) | 분할 branch 공동 학습으로 보행자 탐지 향상 (Caltech 오류 23% 감소, 원문 확인) | ✅ |
+| 12 | "SSA-CNN: Semantic Self-Attention CNN for Pedestrian Detection," arXiv:1902.09080, 2019. | 분할을 attention으로 사용 (본 연구 RGA 실험과 가장 가까운 구조) | ⚠ 저자 확인 |
+| 13 | S. Woo, J. Park, J.-Y. Lee, I. S. Kweon, "CBAM: Convolutional Block Attention Module," *ECCV*, 2018. | RGA 실험의 attention 비교 대상 | ✅ |
+
+→ 본 연구의 결론: 도로 정보를 attention(RGA)이나 관심영역 확대로 탐지에 쓰는 방식은 **같은 연산량의 해상도 증가보다 효과가 없었다** (부정적 결과로 보고).
+
+### 2.3 주행가능영역과 객체 탐지를 함께 하는 다중작업 모델
+
+| # | 문헌 | 인용 목적 | 상태 |
+|---|---|---|---|
+| 14 | D. Wu, M. Liao, W. Zhang, X. Wang 외, "YOLOP: You Only Look Once for Panoptic Driving Perception," arXiv:2108.11250, 2021. | 탐지·주행가능영역·차선을 한 네트워크로. **세 출력이 서로 연결되지 않음** → 본 연구는 주행가능영역을 위험 판단에 연결 | ✅ (저널판 *Machine Intelligence Research* 2022 게재 여부·권호 ⚠) |
+| 15 | C. Han 외, "YOLOPv2: Better, Faster, Stronger for Panoptic Driving Perception," arXiv:2208.11434, 2022. | YOLOP 후속 | ✅ |
+| 16 | "You Only Look at Once for Real-time and Generic Multi-Task," arXiv:2310.01641 | YOLOv8 기반 다중작업 | ⚠ 제목·저자 확인 |
+| 17 | F. Yu 외, "BDD100K: A Diverse Driving Dataset for Heterogeneous Multitask Learning," *CVPR*, 2020. | 주행가능영역(직접/대체 주행 가능) 정의 | ✅ |
+| 18 | E. Xie 외, "SegFormer: Simple and Efficient Design for Semantic Segmentation with Transformers," *NeurIPS*, 2021. | 도로 마스크(학습용 도로 정답, 위험 등급 정답) 생성에 사용 | ✅ |
+
+### 2.4 위험·중요 객체 추정
+
+| # | 문헌 | 인용 목적 | 상태 |
+|---|---|---|---|
+| 19 | E. Ohn-Bar, M. M. Trivedi, "Are All Objects Equal? Deep Spatio-Temporal Importance Prediction in Driving Videos," *Pattern Recognition*, vol. 64, pp. 425–436, 2017. | 운전에 중요한 객체는 따로 있다는 문제 정의 | ✅ |
+| 20 | M. Gao, A. Tawari, S. Martin, "Goal-oriented Object Importance Estimation in On-road Driving Videos," *ICRA*, 2019. | 계획 경로(goal)를 이용한 중요도 추정. **경로를 차량 정보로 받음** → 본 연구는 영상의 주행가능영역에서 통로를 직접 추출 | ✅ |
+| 21 | S. Malla, C. Choi, I. Dwivedi, J. H. Choi, J. Li, "DRAMA: Joint Risk Localization and Captioning in Driving," *WACV*, pp. 1043–1052, 2023. | 위험 객체 위치 + 설명. 영상·대규모 주석 필요, 일반 도로 | ✅ (공저자 ⚠) |
+| 22 | "A system of vision sensor based deep neural networks for complex driving scene analysis in support of crash risk assessment and prevention," arXiv:2106.10319, 2021. | DeepLab 차로 분할 + 보행자 박스 겹침 규칙으로 위험 판단 (다중 모델, 차선 필요) | ⚠ 저자 확인 |
+| 23 | arXiv:2405.07698, 2024 (2D 탐지기를 확장해 객체별 time-to-contact 예측) | 탐지기에 위험(충돌 시간) 출력을 붙인 단일 네트워크. 도로 정보는 쓰지 않음 | ⚠ 제목·저자 확인 |
+
+### 2.5 보행자 횡단 의도 예측
+
+| # | 문헌 | 인용 목적 | 상태 |
+|---|---|---|---|
+| 24 | A. Rasouli, I. Kotseruba, J. K. Tsotsos, "Are They Going to Cross? A Benchmark Dataset and Baseline for Pedestrian Crosswalk Behavior," *ICCV Workshops*, 2017. (JAAD) | 보행자 의도 데이터셋 | ✅ |
+| 25 | A. Rasouli, I. Kotseruba, T. Kunic, J. K. Tsotsos, "PIE: A Large-Scale Dataset and Models for Pedestrian Intention Estimation and Trajectory Prediction," *ICCV*, 2019. | 보행자 의도 데이터셋 | ✅ |
+| 26 | "Context-Ped," *Machine Vision and Applications*, doi:10.1007/s00138-025-01751-3, 2025. | 보도·차도 분할로 도로 근접도를 사용. **보도·차도 구분이 전제** → 생활도로는 보행자 68%가 차도 위라서 근접도만으로는 구분 불가 | ⚠ 저자·권호 확인 |
+| 27 | "Feature Importance in Pedestrian Intention Prediction: A Context-Aware Review," arXiv:2409.07645, 2024. | 의도 예측에서 맥락 특징의 기여 분석 | ⚠ 저자 확인 |
+
+### 2.6 국내 생활도로 연구
+
+| # | 문헌 | 인용 목적 | 상태 |
+|---|---|---|---|
+| 28 | 「생활도로 충돌사고 예방을 위한 객체 충돌 감지 알고리즘」, *Journal of Drive and Control*, 2022. (koreascience JAKO202225948475510) | 국내에서 주제가 가장 가까운 연구 (기존 탐지기 + 충돌 판단) | ⚠ 저자·권호 확인 |
+| 29 | 생활도로의 정의와 정비 필요성 (scienceon JAKO201207339091546) | 생활도로 정의 | ⚠ 제목·저자 확인 |
+
+## 3~4장. 방법·실험
+
+| # | 문헌 | 인용 목적 | 상태 |
+|---|---|---|---|
+| 30 | G. Jocher, A. Chaurasia, J. Qiu, *Ultralytics YOLOv8*, 2023. https://github.com/ultralytics/ultralytics | 기준 탐지기 (소프트웨어 인용) | ✅ |
+| 31 | B. Efron, R. J. Tibshirani, *An Introduction to the Bootstrap*, Chapman & Hall, 1993. | 이미지 단위 paired bootstrap 95% 신뢰구간 | ✅ |
+
+---
+
+## 관련 연구 대비 본 연구의 위치 (2장 결론에 쓸 요약)
+
+> 기존 다중작업 인지 모델[14, 15]은 주행가능영역과 객체를 독립적으로 출력하고, 위험·중요 객체 추정 연구[19–23]와 보행자 의도 예측 연구[24–27]는 차선, 계획 경로, 보도·차도 구분처럼 생활도로에 없는 구조를 전제한다.
+> 본 연구는 생활도로 보행자 미탐의 원인이 해상도임을 보이고(분할·attention 기반 탐지 강화[10–13]는 효과 없음), **주행가능영역에서 자차 통로를 직접 추출해 보행자 특징과 결합하여 위험 등급을 추론하는 단일 네트워크**를 제안한다.
+
+## 추가로 찾을 것
+- TAAS 최신 연도 도로 폭별·보차 분리 여부별 보행자 사고 통계 (1장)
+- 생활도로 법적·행정적 정의 1차 출처 (국토교통부 지침 등)
+- 위험도 head의 RoI 특징 추출: RoIAlign (He et al., "Mask R-CNN," ICCV 2017) — 구현 후 추가
+- 블랙박스 적용 시 도메인 차이 관련 문헌
