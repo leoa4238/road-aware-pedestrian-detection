@@ -80,7 +80,20 @@ Drive 경로는 다음과 같다.
 | 7-4a | 위험도 head 분리 학습 (완료) |
 | 7-4c | 3-task 통합 학습 `road_risk` (완료, e10) |
 | 7-4b | 위험 등급 평가 (`:seg`, `:head`, `:learned`, `:joint`, `:yolop`) |
+| 7-4d | 사람 라벨 검증: 표본 추출 셀, 일치도 셀 (`aihub/human_label.py`) |
 | 7-5 | 블랙박스 영상: 추적 + TTC + 통로 진입 시간 |
+
+### 사람 라벨링 (맥에서)
+
+1. Colab 7-4d 첫 셀로 표본을 뽑는다(한 번만). Drive `rapd/human_labels/`가 생긴다.
+2. 그 폴더만 맥으로 내려받는다(`rapd/human_labels_key.csv`는 규칙 등급이 들어 있으니 내려받지 않는다).
+3. 맥 터미널에서 다음을 실행한다. 키는 1 안전, 2 주의, 3 위험, 0 판단 불가, b 이전, q 종료다. 끊어도 이어서 한다.
+   ```bash
+   cd road-aware-pedestrian-detection && git pull && source venv/bin/activate
+   pip install opencv-python pandas numpy   # venv에 이미 있으면 생략
+   python aihub/human_label.py label --dir ~/Downloads/human_labels
+   ```
+4. `human_labels/labels.csv`를 Drive `rapd/human_labels/`에 올리고 Colab 7-4d 두 번째 셀을 실행한다.
 
 ### 맥북에서 Claude Code로 코드 작업할 때
 
