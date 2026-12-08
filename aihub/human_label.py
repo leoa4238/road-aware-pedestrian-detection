@@ -288,6 +288,8 @@ def model_levels(spec: str, key: pd.DataFrame, data: Path, split: str, args) -> 
 
 def agree(args) -> None:
     d = args.dir
+    if not (d / "labels.csv").exists():
+        sys.exit(f"{d / 'labels.csv'} 가 없습니다. 맥에서 라벨링한 labels.csv를 이 폴더에 올린 뒤 실행하세요")
     key = pd.read_csv(args.key or d.parent / KEY_NAME, dtype={"image": str, "ped_id": str}, encoding="utf-8-sig")
     key["image"] = key["image"].astype(str)
     q = pd.read_csv(d / "queue.csv", dtype={"image": str, "ped_id": str}, encoding="utf-8-sig")
