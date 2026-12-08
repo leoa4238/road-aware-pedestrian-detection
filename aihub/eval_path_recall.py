@@ -59,13 +59,14 @@ def recall_rows(peds: pd.DataFrame, detected: pd.Series, model: str) -> list[dic
 
 
 def paired_bootstrap(peds: pd.DataFrame, det_a: pd.Series, det_b: pd.Series, mask: pd.Series,
-                     n_boot: int, seed: int) -> tuple[float, float, float]:
-    """이미지 단위로 다시 뽑아 recall(b) - recall(a)의 점추정과 95% 구간을 낸다."""
+                     n_boot: int, seed: int, unit: str = "image") -> tuple[float, float, float]:
+    """unit(기본 image, clip이면 촬영 구간) 단위로 다시 뽑아 recall(b) - recall(a)의 점추정과 95% 구간을 낸다.
+    같은 clip의 연속 프레임은 서로 비슷하므로 clip 단위가 더 보수적인(넓은) 구간을 준다."""
     sub = peds[mask]
     if sub.empty:
         return np.nan, np.nan, np.nan
-    per_img = pd.DataFrame({"image": sub["image"], "a": det_a[sub.index].astype(int), "b": det_b[sub.index].astype(int)})
-    agg = per_img.groupby("image").agg(n=("a", "size"), a=("a", "sum"), b=("b", "sum"))
+    per_img = pd.DataFrame({"unit": sub[unit], "a": det_a[sub.index].astype(int), "b": det_b[sub.index].astype(int)})
+    agg = per_img.groupby("unit").agg(n=("a", "size"), a=("a", "sum"), b=("b", "sum"))
     n, a, b = agg["n"].to_numpy(), agg["a"].to_numpy(), agg["b"].to_numpy()
     point = (b.sum() - a.sum()) / n.sum()
     rng = np.random.default_rng(seed)

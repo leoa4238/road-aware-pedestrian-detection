@@ -1,6 +1,11 @@
 """제안 방식(탐지 + 도로 head 한 네트워크)과 SegFormer 2단계 방식(탐지기 + 별도 분할 모델)의 계산량과 속도 비교.
 
-같은 GPU, 같은 입력 크기, batch 1에서 네트워크 forward만 잰다 (전처리, NMS, 위험 규칙은 두 방식에 공통이라 제외).
+같은 GPU, 같은 입력 크기, batch 1, 같은 정밀도(fp32, CUDA면 fp16도)에서 두 가지 시간을 따로 잰다.
+  1) 순수 모델 추론: 네트워크 forward만 (난수 입력)
+  2) 전체 처리(end-to-end): 메모리에 올린 실제 test 프레임(디코딩된 BGR)에서 위험 등급까지
+     제안: letterbox -> forward 1번 -> NMS(보행자) + 도로 확률 -> 지도 -> 위험 규칙
+     2단계: letterbox -> 탐지 forward -> NMS / SegFormer 전처리(resize, 정규화) -> forward -> 업샘플·argmax -> 위험 규칙
+     단계별(전처리 / 모델 / 후처리) 시간도 낸다. 파일 읽기·JPEG 디코딩은 두 방식에 같아 제외한다(영상 입력과 같은 조건).
     탐지만         baseline YOLOv8s (도로 정보 없음, 참고값)
     2단계          baseline YOLOv8s + SegFormer-B2 (정답 마스크를 만든 설정: 1024x576 입력)
     2단계(같은 해상도) baseline YOLOv8s + SegFormer-B2 (탐지기와 같은 896 폭 입력, 가벼운 쪽으로 맞춘 경우)
@@ -89,6 +94,118 @@ def image_hw(data: Path | None, split: str) -> tuple[int, int]:
     return 1080, 1920
 
 
+def load_frames(data: Path | None, split: str, n: int) -> list:
+    """전체 처리 시간용 프레임 (디코딩해서 메모리에). 데이터가 없으면 1920x1080 난수 프레임."""
+    import numpy as np
+
+    from make_road_masks import imread
+    frames = []
+    if data is not None:
+        for p in sorted((data / "images" / split).glob("*.jpg"))[:n]:
+            im = imread(p)
+            if im is not None:
+                frames.append(im)
+    if not frames:
+        rng = np.random.default_rng(0)
+        frames = [rng.integers(0, 255, (1080, 1920, 3), dtype=np.uint8) for _ in range(max(n, 1))]
+        print("[bench] 데이터가 없어 난수 프레임으로 전체 처리 시간을 잰다 (탐지 수가 실제와 다르다)")
+    return frames
+
+
+def end_to_end(args, dev, base, prop, seg_fn, seg_mod, precisions) -> list[dict]:
+    """프레임 -> 위험 등급까지 단계별 시간. 단계 경계마다 동기화한다 (두 방식에 같은 방식)."""
+    import numpy as np
+    import torch.nn.functional as F
+    from ultralytics.utils import ops
+
+    import rga
+    from eval_risk import letterbox_batch, prob_to_mask_size, risk_levels
+    from make_road_masks import ROAD, to_tensor
+
+    frames = load_frames(args.data, args.split, args.e2e_images)
+    h0, w0 = frames[0].shape[:2]
+    mask_hw = (int(round(h0 * args.mask_width / w0)), args.mask_width)
+    rule = argparse.Namespace(**rga.RISK_RULE)
+    ped = {n: [k for k, v in m.names.items() if v == "pedestrian"] for n, m in (("base", base), ("prop", prop))}
+
+    def detect(net, im, dtype, key):
+        t, nh = letterbox_batch([im], args.imgsz, dev)
+        t = t.to(dtype)
+        sync(dev)
+        t1 = time.perf_counter()
+        preds = net(t)
+        sync(dev)
+        return t, nh, preds, t1, time.perf_counter()
+
+    def boxes_of(preds, nh, key):
+        det = ops.non_max_suppression(preds, args.conf, args.nms_iou, classes=ped[key] or None)[0].float().cpu().numpy()
+        return np.clip(det[:, :4] / np.array([args.imgsz, nh, args.imgsz, nh], np.float32), 0, 1)
+
+    def run_proposed(im, dtype):
+        t0 = time.perf_counter()
+        t, nh, preds, t1, t2 = detect(prop, im, dtype, "prop")
+        logits = rga._ROAD_LOGITS.pop(prop, None)
+        boxes = boxes_of(preds, nh, "prop")
+        road = prob_to_mask_size(torch.sigmoid(logits.float()), t.shape[-2:], nh, mask_hw)[0] >= rule.road_thr
+        risk_levels(boxes, road, rule)
+        t3 = time.perf_counter()
+        return {"pre": t1 - t0, "model": t2 - t1, "post": t3 - t2}
+
+    def run_two_stage(im, dtype):
+        t0 = time.perf_counter()
+        t, nh, preds, t1, t2 = detect(base, im, dtype, "base")
+        boxes = boxes_of(preds, nh, "base")
+        t3 = time.perf_counter()
+        x = to_tensor(im, tuple(args.seg_size))[None].to(dev, dtype)
+        sync(dev)
+        t4 = time.perf_counter()
+        lg = seg_fn(x)
+        sync(dev)
+        t5 = time.perf_counter()
+        road = F.interpolate(lg.float(), size=mask_hw, mode="bilinear").argmax(1)[0].cpu().numpy() == ROAD
+        risk_levels(boxes, road, rule)
+        t6 = time.perf_counter()
+        return {"pre": (t1 - t0) + (t4 - t3), "model": (t2 - t1) + (t5 - t4), "post": (t3 - t2) + (t6 - t5)}
+
+    def run_detect_only(im, dtype):
+        t0 = time.perf_counter()
+        _, nh, preds, t1, t2 = detect(base, im, dtype, "base")
+        boxes_of(preds, nh, "base")
+        return {"pre": t1 - t0, "model": t2 - t1, "post": time.perf_counter() - t2}
+
+    methods = [("탐지만 (baseline, 위험 판정 없음)", run_detect_only),
+               (f"2단계: baseline + SegFormer-B2 {args.seg_size[0]}x{args.seg_size[1]}", run_two_stage),
+               ("제안: road_head (한 네트워크)", run_proposed)]
+    rows = []
+    for pname, dtype in precisions:
+        for m in (base, prop, seg_mod):
+            m.to(dtype)
+        with torch.no_grad():
+            for mname, fn in methods:
+                for k in range(min(args.warmup, 10)):
+                    fn(frames[k % len(frames)], dtype)
+                ts = [fn(frames[k % len(frames)], dtype) for k in range(max(args.runs // 2, len(frames)))]
+                tot = sorted(sum(t.values()) * 1000 for t in ts)
+                row = {"method": mname, "precision": pname, "frames": len(frames), "runs": len(ts),
+                       "total_ms": round(statistics.median(tot), 3), "total_ms_p90": round(tot[int(0.9 * (len(tot) - 1))], 3)}
+                for s in ("pre", "model", "post"):
+                    row[f"{s}_ms"] = round(statistics.median(t[s] * 1000 for t in ts), 3)
+                row["FPS"] = round(1000 / row["total_ms"], 2)
+                rows.append(row)
+        for m in (base, prop, seg_mod):
+            m.float()
+    ref = {r["precision"]: r["total_ms"] for r in rows if r["method"].startswith("2단계")}
+    for r in rows:
+        r["total_vs_2stage"] = round(r["total_ms"] / ref[r["precision"]], 3)
+    print(f"\n== 전체 처리 시간 (프레임 -> 위험 등급, batch 1, 중앙값 ms, 프레임 {len(frames)}장 반복) ==")
+    cols = ["pre_ms", "model_ms", "post_ms", "total_ms", "total_ms_p90", "FPS", "total_vs_2stage"]
+    print(f"{'방식':<44}{'정밀도':>6}" + "".join(f"{c:>17}" for c in cols))
+    for r in rows:
+        print(f"{r['method']:<44}{r['precision']:>6}" + "".join(f"{r[c]:>17.2f}" for c in cols))
+    print("pre: letterbox·SegFormer 정규화, model: 네트워크 forward, post: NMS·도로 지도 변환·위험 규칙")
+    return rows
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--baseline", required=True, help="도로 head 없는 탐지기 가중치 (2단계 방식의 탐지기)")
@@ -101,6 +218,10 @@ def main() -> None:
     ap.add_argument("--warmup", type=int, default=30)
     ap.add_argument("--runs", type=int, default=200)
     ap.add_argument("--no-half", action="store_true", help="FP16 측정 생략 (CPU에서는 자동 생략)")
+    ap.add_argument("--e2e-images", type=int, default=50, help="전체 처리 시간에 쓸 test 프레임 수 (0이면 생략)")
+    ap.add_argument("--conf", type=float, default=0.25, help="NMS 신뢰도 (eval_risk 기본과 같음)")
+    ap.add_argument("--nms-iou", type=float, default=0.7)
+    ap.add_argument("--mask-width", type=int, default=640, help="도로 지도 폭 (정답 마스크와 같음)")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
 
@@ -172,13 +293,17 @@ def main() -> None:
           f"2단계({ref['method'].split(': ')[1]}) 대비 GFLOPs {prop_row['GFLOPs_vs_2stage']:.2f}배, "
           + ", ".join(f"{n} 지연 {prop_row[f'ms_{n}_vs_2stage']:.2f}배" for n, _ in precisions))
 
+    e2e = end_to_end(args, dev, base, prop, seg_fn, seg_mod, precisions) if args.e2e_images else []
+
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         meta = {"device": torch.cuda.get_device_name(dev) if dev.type == "cuda" else dev.type,
                 "torch": torch.__version__, "image_hw": [h0, w0], "det_input_hw": list(det_shape[2:]),
                 "seg_input_hw": list(seg_full[2:]), "runs": args.runs, "warmup": args.warmup,
                 "baseline": args.baseline, "proposed": args.proposed, "segformer": SEG_MODEL_ID}
-        args.out.write_text(json.dumps({"meta": meta, "rows": out_rows}, indent=2, ensure_ascii=False), encoding="utf-8")
+        meta.update({"e2e_images": args.e2e_images, "conf": args.conf, "nms_iou": args.nms_iou, "mask_width": args.mask_width})
+        args.out.write_text(json.dumps({"meta": meta, "rows": out_rows, "end_to_end": e2e}, indent=2, ensure_ascii=False),
+                            encoding="utf-8")
         print(f"[bench] 저장: {args.out}")
 
 

@@ -11,7 +11,11 @@ test 결과는 SegFormer 2단계 방식(상한)에 근접했다. 위험+주의 r
 추가 연산은 +3%(56.2 → 58.0 GFLOPs)이고, YOLOP 도로를 쓸 때보다 위험 recall이 크게 높다(0.842 대 0.447).
 학습형 위험도 head(분리 학습, 3-task 통합 학습)는 규칙을 이기지 못했다. 정답 등급 자체가 규칙으로 만들어졌기 때문이다.
 그래서 사람이 직접 단 라벨로 검증하는 중이다. 12-08 1차(3단계 위험, 200명)는 평가자 자신의 일관성이 낮아(반복 문항 kappa 0.10)
-결론을 내지 못했고, 2차는 "자차 통로 안에 있는가" 예/아니오로 다시 한다(`PROGRESS.md` 7-4d). P2(작은 객체 head)는 이득이 없어 제외했다.
+결론을 내지 못했다(1차 결과는 보존). 2차는 Q1(자차 예상 주행 통로 포함)과 Q2(같은 저속 주행 가정에서 감속·정지 필요, 경보 필요성)를
+예/아니오로 묻고, 사전 검증 20문항으로 기준을 확정한 뒤 본 평가 100문항을 한다. P2(작은 객체 head)는 이득이 없어 제외했다.
+위험은 **공간적 잠재 위험**(자차 관점, 통로 위치와 거리)으로 정의한다. 실제 충돌 위험이 아니다.
+연구 질문, 기여 3가지, 검증 계획 8항목은 `PROGRESS.md`의 "12-08 밤: 연구 정의와 검증 계획 확정" 절에 있다.
+원칙: 새 모델을 늘리지 않고 현재 제안 모델의 타당성, 연산 효율, 재현성 검증을 우선한다.
 
 ## 2. 핵심 숫자 (test, 896 해상도)
 
@@ -32,18 +36,18 @@ test 결과는 SegFormer 2단계 방식(상한)에 근접했다. 위험+주의 r
 
 전체 표와 해석은 `PROGRESS.md`의 2026-12-08 절에 있다.
 
-## 3. 바로 다음 할 일 (우선순위 순, 12-08 저녁 갱신)
+## 3. 바로 다음 할 일 (우선순위 순, 12-08 밤 갱신)
 
-새 실험을 늘리지 않고 남은 약점 두 개(순환 평가, 비교 계산량 미측정)를 닫는다. 자세한 근거는 `PROGRESS.md`의 "다음 (12-08 저녁)" 절.
+새 실험을 늘리지 않고 남은 약점 두 개(순환 평가, 비교 계산량 미측정)를 닫는다. 자세한 근거는 `PROGRESS.md`의 "다음 (12-08 밤)" 절.
 
-1. **SegFormer 2단계 대 제안 방식 속도·계산량 측정** (896, ms와 GFLOPs). Colab 셀을 새로 만들어야 한다.
-2. **사람 라벨 2차.** 질문 "자차가 그대로 직진하면 지나갈 차로 폭 안에 이 사람이 있는가?" (1 예, 2 아니오, 0 애매).
-   1차와 겹치지 않는 100문항 + 반복 15. 규칙의 path 판정과 비교한다. `aihub/human_label.py`에 이진 모드를 추가해야 한다.
-   위험은 **자차 관점만** 본다(주변 차량 상태는 범위 밖, 5장 향후 연구).
-3. 7-4b 공정성 보완: `road_head_yolov8s_i896_e50_s0@896:seg` 추가.
-4. 핵심 모델 seed 1~2개 추가.
-5. 3장, 4장 초안 시작.
-6. 선택: YOLO11s(7-1b, L4·A100이 안 잡히면 T4), 블랙박스 영상(7-5, 정성적 예시), 통합 학습 보완.
+1. **7-6 속도·계산량**: 같은 GPU, 해상도, batch 1, 정밀도에서 순수 모델 추론 시간과 전체 처리 시간(전처리·후처리 포함)을 따로 낸다.
+2. **7-4b 재실행**: bootstrap이 clip 단위로 바뀌었고 판단불가(-1) 개수가 나온다. `road_head ...@896:seg`도 추가.
+3. **사람 라벨 2차 (7-4e, `aihub/human_label2.py`)**: 사전 검증 20문항 → 기준 확정 → 본 평가 100 + 반복 15.
+   Q1 ↔ path, Q2 ↔ 도로 기반 / 자차 통로 기반 / 통로+거리 기반. Accuracy, Precision, Recall, F1, FPR, Kappa + clip bootstrap CI.
+4. **7-7 임계값 민감도** (`aihub/risk_sensitivity.py`): lat_m, edge_m, near_h, ped_height, road_thr를 한 번에 하나씩. 고를 일이 생기면 val에서만.
+5. 핵심 모델 seed 1~2개 추가 (재현성).
+6. 3장, 4장 초안 시작.
+7. 선택: YOLO11s(7-1b), 블랙박스 영상(7-5, 정성적 예시), 통합 학습 보완.
 
 12월 말에 교수님과 첫 미팅(킥오프)이 있다. 12월 작업은 그 자료를 목표로 한다.
 
@@ -80,7 +84,10 @@ Drive 경로는 다음과 같다.
 | 7-4a | 위험도 head 분리 학습 (완료) |
 | 7-4c | 3-task 통합 학습 `road_risk` (완료, e10) |
 | 7-4b | 위험 등급 평가 (`:seg`, `:head`, `:learned`, `:joint`, `:yolop`) |
-| 7-4d | 사람 라벨 검증: 표본 추출 셀, 일치도 셀 (`aihub/human_label.py`) |
+| 7-4d | 사람 라벨 검증 1차 (3단계, 완료, 결과 보존) (`aihub/human_label.py`) |
+| 7-4e | 사람 라벨 2차 Q1/Q2: 사전 검증 표본·일치도, 본 평가 표본·일치도 (`aihub/human_label2.py`) |
+| 7-6 | 계산량·속도: 순수 추론 + 전체 처리 시간 (`aihub/bench_pipeline.py`) |
+| 7-7 | 위험 규칙 임계값 민감도 (`aihub/risk_sensitivity.py`) |
 | 7-5 | 블랙박스 영상: 추적 + TTC + 통로 진입 시간 |
 
 ### 사람 라벨링 (맥에서)
@@ -94,6 +101,14 @@ Drive 경로는 다음과 같다.
    python aihub/human_label.py label --dir ~/Downloads/human_labels
    ```
 4. `human_labels/labels.csv`를 Drive `rapd/human_labels/`에 올리고 Colab 7-4d 두 번째 셀을 실행한다.
+
+2차(7-4e)도 같은 방식이다. 폴더는 `rapd/human_labels_v2_pilot/`(사전 검증 20문항), `rapd/human_labels_v2/`(본 평가).
+key 파일(`rapd/human_labels_v2_pilot_key.csv`, `rapd/human_labels_v2_key.csv`)은 내려받지 않는다.
+```bash
+python aihub/human_label2.py label --dir ~/Downloads/human_labels_v2_pilot
+```
+문항마다 Q1(자차 통로 안?) → Q2(감속·정지 필요?) 순서로 묻는다. 키: 1 예, 2 아니오, 0 판단 불가, b 이전 질문, q 종료.
+판단 기준 전문은 실행하면 터미널에 출력된다. 사전 검증 뒤 기준을 바꾸면 `human_label2.py`의 GUIDE와 PROGRESS.md를 함께 고친다.
 
 ### 맥북에서 Claude Code로 코드 작업할 때
 
@@ -136,7 +151,10 @@ pip install -r aihub/requirements.txt   # Apple Silicon은 torch 기본 설치(M
 |---|---|
 | `aihub/rga.py` | 모델 변형(`baseline`, `road_head`, `road_risk` 등), 4채널 로더, 위험도 head, 자차 통로 규칙(`geo_features_rule`, `RISK_RULE`) |
 | `aihub/train_rga.py` | 모든 비교 실험의 학습 + test 평가 (`--variant`, `--model`, `--init`, `--resume`) |
-| `aihub/eval_risk.py` | 위험 등급 평가, 소스별 비교와 bootstrap CI |
+| `aihub/eval_risk.py` | 위험 등급 평가, 소스별 비교와 bootstrap CI (기본 clip 단위), 판단불가(-1) 집계 |
+| `aihub/human_label.py`, `human_label2.py` | 사람 라벨 1차(3단계), 2차(Q1/Q2) 표본 추출·라벨링·일치도 |
+| `aihub/risk_sensitivity.py` | 위험 규칙 임계값 민감도 (one-at-a-time) |
+| `aihub/bench_pipeline.py` | 제안 대 SegFormer 2단계 계산량, 순수 추론·전체 처리 시간 |
 | `aihub/risk_head.py` | 위험도 head 분리 학습 (7-4a) |
 | `aihub/video_risk.py` | 블랙박스 영상 추론 (추적, TTC) |
 | `aihub/eval_failure_modes.py`, `eval_path_recall.py` | 실패 유형별 탐지율, 주행 경로 근처 거리별 탐지율 |

@@ -48,8 +48,8 @@ import rga
 from eval_common import iou_matrix
 from eval_risk import LEVELS, ego_corridor, has_road_head, letterbox_batch, prob_to_mask_size, resolve_device, risk_levels
 
-NAMES = {0: "SAFE", 1: "CAUTION", 2: "DANGER"}  # cv2.putText는 한글을 못 그린다
-COLORS = {0: (0, 200, 0), 1: (0, 215, 255), 2: (0, 0, 255)}  # BGR
+NAMES = {0: "SAFE", 1: "CAUTION", 2: "DANGER", -1: "UNKNOWN"}  # cv2.putText는 한글을 못 그린다
+COLORS = {0: (0, 200, 0), 1: (0, 215, 255), 2: (0, 0, 255), -1: (160, 160, 160)}  # BGR, 회색 = 통로 추출 실패
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
 
 
@@ -226,6 +226,8 @@ def temporal_features(tr: Track, now: float, args) -> dict:
 
 
 def temporal_level(static: int, edge: bool, f: dict, args) -> int:
+    if static < 0:  # 통로 추출 실패: 횡방향 거리가 없으니 시간 정보로도 판정하지 않는다
+        return static
     collision = f["t_enter"] <= f["ttc"]
     if collision and f["ttc"] <= args.ttc_danger:
         lvl = 2
@@ -241,7 +243,7 @@ def apply_hold(tr: Track, level: int, now: float, hold: float) -> int:
         tr.held = 0
     if level > 0 and level >= tr.held:
         tr.held, tr.hold_until = level, now + hold
-    return max(level, tr.held)
+    return max(level, tr.held) if tr.held > 0 else level  # 유지 중인 경보가 없으면 판단불가(-1)도 그대로
 
 
 # ----------------------------------------------------------------------------- 그리기
@@ -300,6 +302,7 @@ def run(args) -> dict:
         static = risk_levels(boxes, road, args) if len(boxes) else None
         if len(boxes) and model.head is not None:
             static["level"] = model.learned(boxes, prob, nh, road, args)
+            static.loc[~static["corridor"].astype(bool), "level"] = -1  # 통로 추출 실패는 판단불가
         if model.dev.type == "cuda":
             torch.cuda.synchronize()
         ms.append((time.perf_counter() - t0) * 1000)
@@ -347,6 +350,7 @@ def run(args) -> dict:
                "ms_per_frame_p95": round(float(np.percentile(ms, 95)), 2) if ms else None,
                "tracks": int(df["track"].nunique()) if len(df) else 0,
                "level_frames": {LEVELS[k]: int((df["level"] == k).sum()) if len(df) else 0 for k in LEVELS},
+               "unknown_frames": int((df["level"] == -1).sum()) if len(df) else 0,
                "upgraded_by_time": int((df["level"] > df["static_level"]).sum()) if len(df) else 0,
                "danger_events": events}
     (args.out / f"{stem}_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

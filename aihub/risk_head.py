@@ -117,6 +117,11 @@ def build_samples(yolo, data: Path, split: str, imgsz: int, args) -> dict[str, n
         labels[stem] = np.concatenate([g["level"].to_numpy(), peds.loc[mp["gt_idx"], "level"].to_numpy()])
     feats = extract(yolo.model, images, boxes, imgsz, mask_hw, args, args.batch, args.device)
     feats["y"] = np.array([labels[s][j] for s, j in feats["order"]], dtype=np.int64)
+    keep = feats["y"] >= 0  # 판단불가(정답 통로 추출 실패)는 학습·검증에서 뺀다
+    n_unk = int((~keep).sum())
+    feats = {k: (v[keep] if k != "order" else [o for o, kk in zip(v, keep) if kk]) for k, v in feats.items()}
+    if n_unk:
+        print(f"[samples] {split}: 판단불가 {n_unk}개 제외")
     print(f"[samples] {split}: {len(feats['y'])}개 (정답 {len(peds)} + 매칭 예측 {len(pp)})  "
           + "  ".join(f"{LEVELS[k]} {int((feats['y'] == k).sum())}" for k in LEVELS))
     return feats
@@ -219,7 +224,7 @@ def learned_levels(yolo, head_path, images: list[Path], pp: pd.DataFrame, imgsz:
                    torch.from_numpy(f["geo"]).float().to(dev))
     out = pd.Series(0, index=pp.index, dtype=int)
     out[[rows[s][j] for s, j in f["order"]]] = pred
-    return out
+    return out  # 통로 추출 실패(판단불가) 처리는 호출하는 쪽에서 규칙 판정의 corridor로 덮어쓴다
 
 
 def main() -> None:

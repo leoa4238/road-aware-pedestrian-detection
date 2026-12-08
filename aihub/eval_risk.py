@@ -16,6 +16,11 @@ ego corridor:
     위험(2)  path & near                         지금 경로 위, 가까움 -> 즉시 대응
     주의(1)  (path & ~near) | (edge & near)      경로 위지만 멀거나, 가까운 도로 가장자리 -> 조기 경보 대상
     안전(0)  그 외
+    판단불가(-1)  도로 지도가 없거나 자차 통로를 찾지 못한 이미지의 보행자. 안전으로 세지 않고 따로 센다.
+              경보 지표에서는 경보를 내지 않은 것으로, 등급 정확도에서는 제외하고 비율을 따로 보고한다.
+
+위험의 정의: 실제 충돌 위험이 아니라 "자차가 현재 도로를 따라 진행한다고 할 때" 통로 위치와 거리로 본
+공간적 잠재 위험이다. 자차 속도, 정차 여부, 보행자 이동 방향, 주변 차량 상태는 쓰지 않는다.
 
 정답 위험 등급 = 정답 박스 + SegFormer 도로 마스크(road_masks/). 모델 판정 = 예측 박스 + 도로 지도.
 도로 지도 출처 (모델 지정 뒤 :head 또는 :seg):
@@ -64,6 +69,8 @@ from eval_path_recall import paired_bootstrap
 from roi_zoom import mask_path, predict_zoom
 
 LEVELS = {0: "안전", 1: "주의", 2: "위험"}
+UNKNOWN = -1  # 도로 또는 자차 통로를 찾지 못해 판정할 수 없음 (안전으로 세지 않는다)
+LEVEL_NAMES = {**LEVELS, UNKNOWN: "판단불가"}
 
 
 # ----------------------------------------------------------------------------- 위험 등급 정의
@@ -111,10 +118,12 @@ def risk_levels(boxes: np.ndarray, road: np.ndarray, args: argparse.Namespace) -
         edge = (not path) and (on_road or edge_dist <= args.edge_m)
         near = (y2 - y1) >= args.near_h
         level = 2 if (path and near) else 1 if ((path and not near) or (edge and near)) else 0
-        rows.append({"on_road": on_road, "on_ego": on_ego, "lateral_m": round(float(lateral), 3),
+        if center is None:  # 도로·통로 추출 실패: 안전이 아니라 판단불가
+            level = UNKNOWN
+        rows.append({"corridor": center is not None, "on_road": on_road, "on_ego": on_ego, "lateral_m": round(float(lateral), 3),
                      "lateral_signed_m": round(float(lat_signed), 3), "edge_dist_m": round(edge_dist, 3),
                      "path": path, "edge": edge, "near": near, "level": level})
-    return pd.DataFrame(rows, columns=["on_road", "on_ego", "lateral_m", "lateral_signed_m", "edge_dist_m",
+    return pd.DataFrame(rows, columns=["corridor", "on_road", "on_ego", "lateral_m", "lateral_signed_m", "edge_dist_m",
                                        "path", "edge", "near", "level"])
 
 
@@ -204,7 +213,9 @@ def gt_levels(data: Path, split: str, images: list[Path], args) -> tuple[pd.Data
     seg_maps, parts = {}, []
     for stem, g in peds.groupby("image"):
         road = seg_road(by_stem[stem]) if stem in by_stem else None
-        if road is None:
+        if road is None:  # 도로 마스크가 없으면 정답 등급을 정할 수 없다: 빼지 않고 판단불가로 남긴다
+            lv = pd.DataFrame({"corridor": False, "level": UNKNOWN}, index=g.index)
+            parts.append(lv)
             continue
         seg_maps[stem] = road
         lv = risk_levels(g[["x1", "y1", "x2", "y2"]].to_numpy(), road, args)
@@ -234,10 +245,12 @@ def match_pairs(preds: pd.DataFrame, gt: pd.DataFrame, iou_thr: float = 0.5) -> 
 
 
 def warn_metrics(pp: pd.DataFrame, peds: pd.DataFrame, k: int, thr: float) -> tuple[dict, pd.Series]:
-    """pp: 보행자 예측 (conf 내림차순, pred_level, gt_idx). 등급 >= k 경보의 recall/precision/AP50."""
+    """pp: 보행자 예측 (conf 내림차순, pred_level, gt_idx). 등급 >= k 경보의 recall/precision/AP50.
+    판단불가(-1)는 경보가 아니다. 정답이 판단불가인 보행자에 낸 경보는 맞다/틀리다를 정할 수 없어 precision에서 뺀다."""
     gt_level = peds["level"]
     target = gt_level >= k
     alarm = pp[pp["pred_level"] >= k]
+    alarm = alarm[~alarm["gt_idx"].map(lambda g: g >= 0 and gt_level.get(g, 0) == UNKNOWN).to_numpy(dtype=bool)]
     hit = alarm["gt_idx"].map(lambda g: g >= 0 and gt_level.get(g, -1) >= k).to_numpy(dtype=bool)
     ap = average_precision(hit, int(target.sum()))
     at = alarm["conf"].to_numpy() >= thr
@@ -255,7 +268,7 @@ def draw_examples(peds: pd.DataFrame, images: list[Path], out: Path, n: int, see
     by_stem = {p.stem: p for p in images}
     stems = [s for s in peds["image"].unique() if s in by_stem]
     rng = np.random.default_rng(seed)
-    colors = {0: (0, 200, 0), 1: (0, 200, 255), 2: (0, 0, 255)}
+    colors = {0: (0, 200, 0), 1: (0, 200, 255), 2: (0, 0, 255), UNKNOWN: (160, 160, 160)}
     for stem in rng.choice(stems, size=min(n, len(stems)), replace=False):
         img = cv2.imread(str(by_stem[stem]))
         road = seg_road(by_stem[stem])
@@ -296,6 +309,8 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--device", default=None)
     parser.add_argument("--boot", type=int, default=2000)
+    parser.add_argument("--boot-unit", choices=["clip", "image"], default="clip",
+                        help="bootstrap 재표본 단위. clip(기본): 연속 프레임 상관을 반영한 보수적 구간")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--examples", type=int, default=0, help="정답 등급 예시 그림 수")
     parser.add_argument("--out", type=Path, default=None)
@@ -307,15 +322,15 @@ def main() -> None:
     peds, seg_maps = gt_levels(args.data, args.split, images, args)
     mask_hw = next(iter(seg_maps.values())).shape
 
-    meta = pd.read_csv(args.data / "images.csv", usecols=["image", "scenario"])
+    meta = pd.read_csv(args.data / "images.csv", usecols=["image", "scenario", "clip"])
     meta["image"] = meta["image"].astype(str)
     peds = peds.reset_index().merge(meta.drop_duplicates("image"), on="image", how="left").set_index("index")
     peds["scenario_group"] = peds["scenario"].map(scenario_code).map(scenario_group)
 
-    dist = peds["level"].map(LEVELS).value_counts().reindex(LEVELS.values()).fillna(0).astype(int)
+    dist = peds["level"].map(LEVEL_NAMES).value_counts().reindex(LEVEL_NAMES.values()).fillna(0).astype(int)
     print(f"[정답 등급] {args.split}: 보행자 {len(peds)}명  " + "  ".join(f"{k} {v} ({v / len(peds):.1%})" for k, v in dist.items()))
-    validity = (pd.crosstab(peds["scenario_group"], peds["level"].map(LEVELS), normalize="index")
-                .reindex(columns=list(LEVELS.values()), fill_value=0).round(3))
+    validity = (pd.crosstab(peds["scenario_group"], peds["level"].map(LEVEL_NAMES), normalize="index")
+                .reindex(columns=list(LEVEL_NAMES.values()), fill_value=0).round(3))
     validity["n"] = peds["scenario_group"].value_counts()
     print("\n== 시나리오 그룹별 정답 등급 비율 (crossing_or_in_road에서 위험·주의가 높아야 타당) ==")
     print(validity.to_string())
@@ -390,8 +405,9 @@ def main() -> None:
         detected = pd.Series(False, index=peds.index)
         detected[pp.loc[at & (pp["gt_idx"] >= 0), "gt_idx"].to_numpy()] = True
         for vlabel, levels in variants:
-            pp["pred_level"] = levels
-            for lvl, name in LEVELS.items():
+            # 학습형 판정도 같은 도로 지도에서 통로를 못 찾으면 판단불가로 둔다
+            pp["pred_level"] = levels.where(rule_level.reindex(levels.index) != UNKNOWN, UNKNOWN)
+            for lvl, name in LEVEL_NAMES.items():
                 m = peds["level"] == lvl
                 rec_rows.append({"model": vlabel, "gt_level": name, "n": int(m.sum()),
                                  "det_recall": round(float(detected[m].mean()), 4) if m.any() else np.nan})
@@ -405,11 +421,18 @@ def main() -> None:
                             f"{kname}_AP50": round(mtr["AP50"], 4)})
             matched = pp[at & (pp["gt_idx"] >= 0)]
             cm = pd.crosstab(peds.loc[matched["gt_idx"], "level"].to_numpy(), matched["pred_level"].to_numpy())
-            cm = cm.reindex(index=list(LEVELS), columns=list(LEVELS), fill_value=0)
-            row["level_accuracy"] = round(float(np.trace(cm.to_numpy()) / max(cm.to_numpy().sum(), 1)), 4)
-            for g_l in LEVELS:
-                for p_l in LEVELS:
-                    conf_rows.append({"model": vlabel, "gt": LEVELS[g_l], "pred": LEVELS[p_l], "n": int(cm.loc[g_l, p_l])})
+            cm = cm.reindex(index=list(LEVEL_NAMES), columns=list(LEVEL_NAMES), fill_value=0)
+            known = cm.loc[list(LEVELS), list(LEVELS)].to_numpy()  # 양쪽 모두 판정 가능한 보행자만
+            row["level_accuracy"] = round(float(np.trace(known) / max(known.sum(), 1)), 4)
+            # 판단불가: 정답 쪽(SegFormer 통로 실패)과 판정 쪽(도로 지도 통로 실패)을 따로 센다. 정확도에서는 제외된다
+            known_gt = peds.loc[matched["gt_idx"], "level"].to_numpy() >= 0
+            row["gt_unknown"] = int((peds["level"] == UNKNOWN).sum())
+            row["pred_unknown"] = int((matched["pred_level"].to_numpy()[known_gt] == UNKNOWN).sum())
+            row["pred_unknown_rate"] = round(row["pred_unknown"] / max(int(known_gt.sum()), 1), 4)
+            for g_l in LEVEL_NAMES:
+                for p_l in LEVEL_NAMES:
+                    conf_rows.append({"model": vlabel, "gt": LEVEL_NAMES[g_l], "pred": LEVEL_NAMES[p_l],
+                                      "n": int(cm.loc[g_l, p_l])})
             summary.append(row)
             print(f"[done] {vlabel}: " + ", ".join(f"{k}={v}" for k, v in row.items() if k != "model"))
 
@@ -417,8 +440,10 @@ def main() -> None:
     for s in list(warned_all)[1:]:
         for k, kname in [(2, "위험"), (1, "위험+주의")]:
             m = peds["level"] >= k
-            pt, lo, hi = paired_bootstrap(peds, warned_all[base][k], warned_all[s][k], m, args.boot, args.seed)
-            boot.append({"vs": base, "model": s, "target": kname, "n": int(m.sum()), "recall_diff": round(pt, 4),
+            pt, lo, hi = paired_bootstrap(peds, warned_all[base][k], warned_all[s][k], m, args.boot, args.seed,
+                                          unit=args.boot_unit)
+            boot.append({"vs": base, "model": s, "target": kname, "unit": args.boot_unit, "n": int(m.sum()),
+                         "recall_diff": round(pt, 4),
                          "ci95_low": round(lo, 4), "ci95_high": round(hi, 4), "significant": bool(lo > 0 or hi < 0)})
 
     summ = pd.DataFrame(summary)
@@ -432,7 +457,7 @@ def main() -> None:
         print(f"\n-- 등급 판정 혼동행렬 {m} (행: 정답, 열: 판정) --")
         print(cmat[cmat["model"] == m].pivot_table(index="gt", columns="pred", values="n", sort=False).to_string())
     if boot:
-        print(f"\n-- {base} 대비 경보 recall 차이 (95% bootstrap) --")
+        print(f"\n-- {base} 대비 경보 recall 차이 (95% bootstrap, {args.boot_unit} 단위 재표본) --")
         print(pd.DataFrame(boot).drop(columns="vs").to_string(index=False))
         pd.DataFrame(boot).to_csv(out / "bootstrap.csv", index=False, encoding="utf-8-sig")
     summ.to_csv(out / "summary.csv", index=False, encoding="utf-8-sig")

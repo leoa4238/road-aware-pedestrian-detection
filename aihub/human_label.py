@@ -78,6 +78,10 @@ def sample(args) -> None:
     # 너무 작은 박스는 사람도 판단하기 어렵다 (등급 분포는 필터 전후로 출력)
     keep = peds["h_norm"] >= args.min_h
     print(f"[sample] {args.split} 보행자 {len(peds)}명, 높이 >= {args.min_h} : {keep.sum()}명")
+    unk = keep & (peds["level"] < 0)
+    if unk.any():  # 통로 추출 실패(판단불가)는 규칙 등급이 없어 층화 표본에서 뺀다
+        print(f"[sample] 판단불가(통로 추출 실패) {int(unk.sum())}명 제외")
+    keep &= peds["level"] >= 0
     pool = peds[keep]
 
     rng = np.random.default_rng(args.seed)
@@ -127,7 +131,7 @@ def sample(args) -> None:
 
 
 # ----------------------------------------------------------------------------- 2) label
-def render(img, row, idx: int, total: int, prev_label: int | None, disp_w: int):
+def render(img, row, idx: int, total: int, prev_label: int | None, disp_w: int, lines: list[str] | None = None):
     import cv2
     h, w = img.shape[:2]
     s = disp_w / w
@@ -159,10 +163,11 @@ def render(img, row, idx: int, total: int, prev_label: int | None, disp_w: int):
     panel = np.full((vh, pw, 3), 30, np.uint8)
     panel[:crop.shape[0], :crop.shape[1]] = crop
 
-    lines = [f"{idx + 1} / {total}", "",
-             "1 SAFE      2 CAUTION", "3 DANGER    0 UNSURE", "b back      q quit"]
-    if prev_label is not None:
-        lines += ["", f"current: {LEVELS_EN[prev_label]}"]
+    if lines is None:  # 1차(3단계) 라벨링 안내. 2차 도구는 자기 안내 줄을 넘긴다
+        lines = [f"{idx + 1} / {total}", "",
+                 "1 SAFE      2 CAUTION", "3 DANGER    0 UNSURE", "b back      q quit"]
+        if prev_label is not None:
+            lines += ["", f"current: {LEVELS_EN[prev_label]}"]
     y = crop.shape[0] + 32
     for t in lines:
         if y > vh - 10:

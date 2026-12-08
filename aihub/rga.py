@@ -474,7 +474,9 @@ class RoadAwareDetectionModel(DetectionModel):
             dt = next(self.risk_head.parameters()).dtype  # 학습 중 검증에서는 모델 전체가 half
             out = self.risk_head(app.to(dt), ctx.to(dt), geo_t.to(dt)).float()
             w = torch.tensor(RISK_CLASS_WEIGHT, device=feat.device)
-            return F.cross_entropy(out, y_t, weight=w)
+            if not bool((y_t >= 0).any()):  # 배치 전체가 판단불가(통로 추출 실패)면 손실 0
+                return out.sum() * 0.0
+            return F.cross_entropy(out, y_t, weight=w, ignore_index=-1)  # 판단불가(-1)는 학습에서 뺀다
 
     @torch.no_grad()
     def predict_road(self, img: torch.Tensor) -> torch.Tensor | None:
