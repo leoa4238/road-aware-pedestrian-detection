@@ -44,6 +44,7 @@ def main() -> None:
     parser.add_argument("--init", default=None,
                         help="road_risk: 시작 가중치 (road_head 학습 결과 best.pt). 없으면 --model에서 시작")
     parser.add_argument("--lr0", type=float, default=3e-4, help="road_risk 미세조정 학습률 (AdamW)")
+    parser.add_argument("--risk-use", default="ctx,geo", help="road_risk: 위험도 head 입력 (app, ctx, geo 중 쉼표로)")
     parser.add_argument("--risk-lr-mult", type=float, default=10.0, help="road_risk: 새 위험도 head의 학습률 배수")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--imgsz", type=int, default=640)
@@ -67,7 +68,8 @@ def main() -> None:
         parser.error("road_risk 는 --init <road_head best.pt> 에서 시작하는 2단계 미세조정입니다")
     arch = Path(args.cfg or args.model).stem
     size = "" if args.imgsz == 640 else f"_i{args.imgsz}"  # 640 실험의 기존 이름은 그대로 둔다
-    name = args.name or f"{args.variant}_{arch}{size}_e{args.epochs}_s{args.seed}"
+    use_tag = "" if args.variant != "road_risk" or args.risk_use == "ctx,geo" else "_" + args.risk_use.replace(",", "")
+    name = args.name or f"{args.variant}_{arch}{size}_e{args.epochs}_s{args.seed}{use_tag}"
     last = args.project / name / "weights" / "last.pt"
     device = {"device": args.device} if args.device is not None else {}
 
@@ -83,6 +85,7 @@ def main() -> None:
         })
         trainer.road_variant, trainer.force_variant = "road_risk", True
         trainer.risk_lr_mult = args.risk_lr_mult
+        trainer.risk_use = tuple(u for u in args.risk_use.split(",") if u)
         trainer.road_loss_weight, trainer.risk_loss_weight = args.road_loss_weight, args.risk_loss_weight
     else:
         trainer = RoadTrainer(overrides={
@@ -112,6 +115,7 @@ def main() -> None:
     result = {
         "name": name, "variant": model.road_variant, "road_loss_weight": model.road_loss_weight,
         "risk_loss_weight": getattr(model, "risk_loss_weight", None), "init": args.init,
+        "risk_use": list(model.risk_head.use) if hasattr(model, "risk_head") else None,
         "model": args.model, "cfg": args.cfg, "epochs": args.epochs, "imgsz": args.imgsz, "seed": args.seed,
         "mAP50": float(box.map50), "mAP50_95": float(box.map),
         "per_class_mAP50": {validator.names[int(c)]: float(ap) for c, ap in zip(box.ap_class_index, box.ap50)},

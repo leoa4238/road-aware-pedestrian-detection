@@ -15,6 +15,7 @@
 
 3-task 통합 학습 (road_risk, train_rga.py --variant road_risk --init <road_head best.pt>):
     위험도 head 입력은 risk_head.py와 같다 (P3 RoIAlign 외형 + 도로 확률 RoIAlign 문맥 + 통로 기하 8개).
+    기본은 문맥 + 기하 (--risk-use). 이때 위험도 손실은 도로 확률 RoIAlign을 거쳐 도로 head와 backbone으로 전해진다.
     정답 등급은 증강된 배치에서 바로 만든다: 증강된 정답 보행자 박스 + 4번째 채널(SegFormer 도로 마스크)에
     eval_risk.risk_levels 규칙 적용 (오프라인 정답 등급과 같은 정의). 학습 때 입력 박스는 정답 박스를 조금 흔들어
     탐지 박스 오차에 익숙해지게 한다. 외형·문맥 경로는 미분 가능하므로 위험도 손실이 backbone, neck, 도로 head까지 전해진다.
@@ -66,6 +67,8 @@ _NECK_FEATS: "weakref.WeakKeyDictionary[nn.Module, list]" = weakref.WeakKeyDicti
 # 위험도 head (risk_head.py 단독 학습과 road_risk 통합 학습이 같이 쓴다)
 GEO_NAMES = ["lateral_m", "edge_dist_m", "on_road", "on_ego", "h_norm", "foot_y", "center_offset", "image_road_ratio"]
 RISK_INPUTS = ("app", "ctx", "geo")
+# 분리 학습 ablation(2026-12): 외형(app)을 넣으면 과적합(train loss -> 0, val macro-F1 하락), ctx+geo가 가장 좋음
+RISK_DEFAULT_USE = ("ctx", "geo")
 RISK_RULE = {"lat_m": 2.0, "edge_m": 1.0, "near_h": 0.10, "ped_height": 1.7, "road_thr": 0.5}
 RISK_CLASS_WEIGHT = (0.85, 0.74, 2.10)  # 정답 등급 비율(안전 39%, 주의 45%, 위험 16%)의 역수
 MASK_W = 640  # 위험 등급 판정에 쓰는 도로 지도 가로 크기 (SegFormer 마스크와 같게)
@@ -345,7 +348,7 @@ def content_region(ori_hw, in_hw, imgsz: int | None = None) -> tuple[int, int, i
 # ----------------------------------------------------------------------------- 모델
 class RoadAwareDetectionModel(DetectionModel):
     def __init__(self, cfg="yolov8s.yaml", ch=3, nc=None, verbose=True, variant=None, road_loss_weight=None,
-                 risk_loss_weight=None):
+                 risk_loss_weight=None, risk_use=None):
         cfg = deepcopy(cfg) if isinstance(cfg, dict) else yaml_model_load(cfg)
         variant = variant or cfg.get("road_variant", "baseline")
         if variant not in VARIANTS:
@@ -363,9 +366,10 @@ class RoadAwareDetectionModel(DetectionModel):
             cfg["risk_loss_weight"] = float(risk_loss_weight if risk_loss_weight is not None
                                             else cfg.get("risk_loss_weight", 1.0))
             cfg.setdefault("risk_rule", dict(RISK_RULE))
+            cfg["risk_use"] = list(risk_use or cfg.get("risk_use", RISK_DEFAULT_USE))
             self.risk_loss_weight = cfg["risk_loss_weight"]
             self.risk_rule = dict(cfg["risk_rule"])
-            self.risk_head = RiskHead(channels[self.p3_index])
+            self.risk_head = RiskHead(channels[self.p3_index], use=tuple(cfg["risk_use"]))
         if verbose:
             self.info()
 
@@ -510,6 +514,7 @@ class RoadTrainer(DetectionTrainer):
     road_variant = "baseline"
     road_loss_weight = 1.0
     risk_loss_weight = 1.0
+    risk_use = RISK_DEFAULT_USE
     force_variant = False  # True면 체크포인트(예: road_head best.pt)에서 시작하되 구조는 road_variant로 바꾼다
     risk_lr_mult = 10.0  # 새로 붙인 위험도 head만 학습률을 높인다 (나머지는 이미 수렴한 가중치의 미세조정)
 
@@ -538,6 +543,7 @@ class RoadTrainer(DetectionTrainer):
             variant=None if from_ckpt else self.road_variant,
             road_loss_weight=None if from_ckpt else self.road_loss_weight,
             risk_loss_weight=None if from_ckpt else self.risk_loss_weight,
+            risk_use=None if from_ckpt else self.risk_use,
         )
         if weights:
             model.load(weights, verbose=verbose)
@@ -547,7 +553,8 @@ class RoadTrainer(DetectionTrainer):
                 with torch.no_grad():
                     first[:, 3:] = 0  # 사전학습 RGB 가중치 + 도로 채널 0으로 시작 (처음에는 기준선과 동일)
         self.road_variant = model.road_variant
-        extra = f" risk_loss_weight={model.risk_loss_weight}" if model.road_variant == "road_risk" else ""
+        extra = (f" risk_loss_weight={model.risk_loss_weight} risk_use={','.join(model.risk_head.use)}"
+                 if model.road_variant == "road_risk" else "")
         LOGGER.info(f"{colorstr('road-aware:')} variant={model.road_variant} road_loss_weight={model.road_loss_weight}{extra}")
         return model
 
