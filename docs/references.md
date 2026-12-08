@@ -50,7 +50,7 @@
 |---|---|---|---|
 | 14 | D. Wu, M. Liao, W. Zhang, X. Wang 외, "YOLOP: You Only Look Once for Panoptic Driving Perception," arXiv:2108.11250, 2021. | 탐지·주행가능영역·차선을 한 네트워크로. **세 출력이 서로 연결되지 않음** → 본 연구는 주행가능영역을 위험 판단에 연결 | ✅ (저널판 *Machine Intelligence Research* 2022 게재 여부·권호 ⚠) |
 | 15 | C. Han 외, "YOLOPv2: Better, Faster, Stronger for Panoptic Driving Perception," arXiv:2208.11434, 2022. | YOLOP 후속 | ✅ |
-| 16 | "You Only Look at Once for Real-time and Generic Multi-Task," arXiv:2310.01641 | YOLOv8 기반 다중작업 | ⚠ 제목·저자 확인 |
+| 16 | J. Wang, Q. M. J. Wu, N. Zhang, "You Only Look at Once for Real-time and Generic Multi-Task (A-YOLOM)," arXiv:2310.01641, 2023 (v4 2024). | YOLOv8 기반 탐지·주행가능영역·차선 다중작업 | ✅ 저자 확인(12-08), 게재지 ⚠ |
 | 17 | F. Yu 외, "BDD100K: A Diverse Driving Dataset for Heterogeneous Multitask Learning," *CVPR*, 2020. | 주행가능영역(직접/대체 주행 가능) 정의 | ✅ |
 | 18 | E. Xie 외, "SegFormer: Simple and Efficient Design for Semantic Segmentation with Transformers," *NeurIPS*, 2021. | 도로 마스크(학습용 도로 정답, 위험 등급 정답) 생성에 사용 | ✅ |
 
@@ -61,6 +61,7 @@
 | 19 | E. Ohn-Bar, M. M. Trivedi, "Are All Objects Equal? Deep Spatio-Temporal Importance Prediction in Driving Videos," *Pattern Recognition*, vol. 64, pp. 425–436, 2017. | 운전에 중요한 객체는 따로 있다는 문제 정의 | ✅ |
 | 20 | M. Gao, A. Tawari, S. Martin, "Goal-oriented Object Importance Estimation in On-road Driving Videos," *ICRA*, 2019. | 계획 경로(goal)를 이용한 중요도 추정. **경로를 차량 정보로 받음** → 본 연구는 영상의 주행가능영역에서 통로를 직접 추출 | ✅ |
 | 21 | S. Malla, C. Choi, I. Dwivedi, J. H. Choi, J. Li, "DRAMA: Joint Risk Localization and Captioning in Driving," *WACV*, pp. 1043–1052, 2023. | 위험 객체 위치 + 설명. 영상·대규모 주석 필요, 일반 도로 | ✅ (공저자 ⚠) |
+| 35 | C. Li, S. H. Chan, Y.-T. Chen, "Who Make Drivers Stop? Towards Driver-centric Risk Assessment: Risk Object Identification via Causal Inference," *IROS*, 2020. arXiv:2003.02425 | 위험을 "운전자 행동(정지)에 영향을 주는 객체"로 정의. 자차(운전자) 관점 위험 정의의 근거. 영상과 운전 행동 라벨 필요 | ✅ (12-08 확인) |
 | 22 | "A system of vision sensor based deep neural networks for complex driving scene analysis in support of crash risk assessment and prevention," arXiv:2106.10319, 2021. | DeepLab 차로 분할 + 보행자 박스 겹침 규칙으로 위험 판단 (다중 모델, 차선 필요) | ⚠ 저자 확인 |
 | 23 | arXiv:2405.07698, 2024 (2D 탐지기를 확장해 객체별 time-to-contact 예측) | 탐지기에 위험(충돌 시간) 출력을 붙인 단일 네트워크. 도로 정보는 쓰지 않음 | ⚠ 제목·저자 확인 |
 
