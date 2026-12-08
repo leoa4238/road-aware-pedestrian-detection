@@ -518,6 +518,20 @@ class RoadTrainer(DetectionTrainer):
     force_variant = False  # True면 체크포인트(예: road_head best.pt)에서 시작하되 구조는 road_variant로 바꾼다
     risk_lr_mult = 10.0  # 새로 붙인 위험도 head만 학습률을 높인다 (나머지는 이미 수렴한 가중치의 미세조정)
 
+    def validate(self):
+        """road_risk는 best.pt를 val 위험도 손실이 가장 낮은 epoch으로 고른다 (조기 종료와 같은 선택).
+        탐지 mAP 기준으로 고르면 위험도 head가 덜 배운 초반 epoch이 뽑힌다 (2026-12 실험: 탐지는 epoch 내내 거의 일정,
+        val risk_loss는 5 epoch 근처 최저 후 과적합으로 상승)."""
+        if self.road_variant != "road_risk":
+            return super().validate()
+        metrics = self.validator(self)
+        metrics.pop("fitness", None)
+        risk = metrics.get("val/risk_loss")
+        fitness = -float(risk) if risk is not None else -float(self.loss.detach().cpu().numpy())
+        if self.best_fitness is None or self.best_fitness < fitness:
+            self.best_fitness = fitness
+        return metrics, fitness
+
     def build_optimizer(self, model, name="auto", lr=0.001, momentum=0.9, decay=1e-5, iterations=1e5):
         opt = super().build_optimizer(model, name, lr, momentum, decay, iterations)
         head = getattr(de_parallel(model), "risk_head", None)

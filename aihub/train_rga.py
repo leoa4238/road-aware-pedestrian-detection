@@ -11,7 +11,8 @@ make_road_masks.py로 <data>/road_masks/ 를 먼저 만들어 두어야 한다.
     baseline -> road_input -> road_head -> cbam -> rga -> rga_boundary
 
 3-task 통합 학습 (탐지 + 도로 + 위험도, 2단계 미세조정): road_head 학습 결과에서 시작한다.
-    python aihub/train_rga.py --data .../dataset.yaml --variant road_risk         --init RUNS/road_head_yolov8s_i896_e50_s0/weights/best.pt --imgsz 896 --epochs 15 --resume
+    python aihub/train_rga.py --data .../dataset.yaml --variant road_risk         --init RUNS/road_head_yolov8s_i896_e50_s0/weights/best.pt --imgsz 896 --epochs 10 --resume
+    best.pt는 val 위험도 손실이 가장 낮은 epoch (rga.RoadTrainer.validate).
     위험 등급 규칙이 이미지 하단 가운데를 자차 위치로 보므로 mosaic, 이동, 크기 증강을 끈다 (좌우 뒤집기, 색 증강은 유지).
     학습률은 미세조정용으로 낮춘다 (AdamW lr0 --lr0, warmup 1 epoch).
 
