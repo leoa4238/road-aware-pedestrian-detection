@@ -1,5 +1,73 @@
 # 진행 상황
 
+## 2026-12-08 (Colab L4: 위험도 head ablation, 3-task 통합 학습)
+
+### YOLOP 주행가능영역 비교 (12-04, 로컬, 640 기준선 검출기, test 보행자 1348명)
+
+검출기는 같고 도로 정보 출처만 바꿨다. 정답 등급이 SegFormer 마스크로 만들어졌으므로 `:seg`는 상한값이다.
+
+| 도로 정보 | 도로 IoU (vs SegFormer) | 위험 recall | 위험 AP50 | 위험+주의 recall | 등급 정확도 |
+|---|---|---|---|---|---|
+| SegFormer (`:seg`) | - | 0.865 | 0.810 | 0.827 | 0.936 |
+| YOLOP (`:yolop`, BDD100K 학습 그대로) | 0.749 | 0.419 | 0.372 | 0.707 | 0.739 |
+
+- 위험 recall 차이 -0.447, 95% CI [-0.518, -0.382]로 유의하다. 위험 204명 중 107명을 "주의"로 낮춰 판정했다.
+- 생활도로용 도로 head가 필요한 근거로 쓴다. 공정한 비교는 "우리 도로 head(`:head`/`:joint`) 대 YOLOP"이고, 7-4b에서 나온다.
+
+### 7-4a 위험도 head 분리 학습 ablation (탐지기 road_head_yolov8s_i896 고정, val split)
+
+학습 표본: train 14,484개(정답 7,515 + 매칭 예측 6,969), val 2,711개. 40 epoch 동안 val macro-F1이 가장 높은 epoch을 저장했다.
+
+| head | 입력 | best val macro-F1 | 마지막 train loss | 파라미터 |
+|---|---|---|---|---|
+| risk_geo | 통로 기하 8개 | 0.886 | 0.268 | 6.0K |
+| risk_app_geo | + 외형 (P3 RoIAlign) | 0.882 | 0.0035 | 129K |
+| **risk_ctx_geo** | + 발 주변 도로 확률 | **0.907** | 0.234 | 14.9K |
+| risk_full | 외형 + 문맥 + 기하 | 0.875 | 0.0026 | 138K |
+
+- 외형 경로를 넣으면 train loss가 0 근처로 떨어지고 val은 기하만 쓴 것보다 낮다. 과적합이다.
+  같은 클립의 연속 프레임과, 같은 보행자의 정답 박스·예측 박스가 함께 들어 있어 외우기 쉽다.
+- 도로 문맥은 과적합 없이 +2.1%p를 올린다. → **제안 위험도 head 입력은 ctx + geo로 결정**(`rga.RISK_DEFAULT_USE`).
+  외형은 "이 데이터 규모에서는 과적합"이라는 ablation으로 쓴다.
+
+### 7-4c 3-task 통합 학습 (`--variant road_risk`, road_head_yolov8s_i896 best.pt에서 시작)
+
+설정은 다음과 같다.
+- 입력: ctx + geo.
+- 증강: mosaic, translate, scale은 끄고 좌우 뒤집기와 색 증강만 쓴다.
+- 학습률: AdamW 3e-4, 위험도 head만 10배.
+- 정답 등급: 배치 안에서 정답 박스와 SegFormer 채널로 만든다. val 기준 오프라인 정답과 1,477명 중 ±3명 이내로 일치한다.
+
+15 epoch 실행(`road_risk_yolov8s_i896_e15_s0_overfit`로 보관):
+
+| epoch | 1 | 3 | 5 | 8 | 10 | 15 |
+|---|---|---|---|---|---|---|
+| train risk_loss | 0.814 | 0.347 | 0.235 | 0.138 | 0.089 | 0.044 |
+| val risk_loss | 0.510 | 0.369 | **0.366** | 0.483 | 0.540 | 0.690 |
+| val mAP50 | 0.771 | 0.770 | 0.769 | 0.757 | 0.763 | 0.764 |
+
+- val risk_loss는 3~5 epoch에서 가장 낮고 이후 과적합으로 오른다. 탐지는 0.76~0.77에서 거의 일정하다.
+- 문제가 있었다. ultralytics가 탐지 fitness로 best.pt를 골라서, 위험도를 덜 배운 1 epoch이 저장됐다.
+  이 best.pt(1 epoch)의 test 결과는 mAP50 0.781, 보행자 AP 0.853, 58.0 GFLOPs다. 위험도 head를 붙여도 탐지와 연산량이 유지된다는 근거로만 쓴다.
+- 수정(커밋 120c0fd): road_risk는 best.pt를 **val risk_loss 최저 epoch**으로 고른다. 10 epoch으로 다시 학습 중이다(`road_risk_yolov8s_i896_e10_s0`).
+  12-08 기준 5 epoch까지는 15 epoch 실행과 같은 곡선이다.
+- 과적합 곡선(15 epoch)은 "통합 학습은 조기 종료가 필요하다"는 그림으로 논문에 쓸 수 있다.
+
+### 백본 일반화 (예정)
+
+"백본이 단순하다(YOLOv8s 그대로)"는 지적에 대비한다. YOLO11s에 같은 head와 학습을 적용해 방법이 특정 백본에 의존하지 않음을 보인다.
+로컬 스모크 테스트에서 baseline, road_head, road_risk 모두 YOLO11s로 돈다.
+실험 이름은 `baseline_yolo11s_i896_e50_s0`, `road_head_yolo11s_i896_e50_s0`, `road_risk_yolo11s_i896_e10_s0`.
+
+### 다음
+
+1. road_risk 10 epoch 결과를 확인한다: results.csv의 val/risk_loss, test JSON.
+2. 7-4b 위험 등급 평가를 돌린다. 핵심 비교는 `:head`(규칙) 대 `:learned`(분리 학습 head 4종) 대 `:joint`(통합) 대 `:yolop` 대 `:seg`(상한)이다.
+3. YOLO11s 3종을 학습한다(50 + 50 + 10 epoch, L4 약 4~5시간, 컴퓨팅 단위 약 13).
+4. 가장 큰 약점은 위험 정답이 규칙 기반이라는 점이다. 보행자 약 200명을 사람이 위험 등급으로 라벨링해 규칙과 모델의 일치도를 검증한다.
+   라벨링은 사용자가 직접 한다. AI-Hub 이미지는 외부 AI에 보내지 않는다.
+5. 핵심 모델을 seed 2~3개로 반복한다(도로 head 대 기준선, 통합 학습).
+
 ## 2026-12-06 (12/3~12/4 다른 세션 작업 정리)
 
 12/3~12/4에 다른 세션이 PROGRESS.md를 고치지 않고 커밋 9개를 올렸다. 커밋 메시지와 노트북으로 정리한 내용이다.
