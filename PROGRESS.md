@@ -315,11 +315,12 @@ Ultralytics가 출력하는 정사각형 기준 값(56.2, 58.0)과 다르다. �
 | baseline_yolov8s_i896_e50_s0 | 완료 (12-06) | 0.7819 | 0.5758 | 0.8626 |
 | road_head_yolov8s_i896_e50_s0 | 완료 (12-06) | 0.7756 | 0.5717 | 0.8503 |
 | baseline_yolov8s_i896_e50_s1 | 완료 (12-09, 1.19시간, best val mAP50 0.786) | 0.7694 | 0.5648 | 0.8546 |
-| road_head_yolov8s_i896_e50_s1 | 4/50에서 중지, `--resume`으로 이어 학습 | | | |
+| road_head_yolov8s_i896_e50_s1 | 진행 중 (5 epoch 후 중지, 12-09 저녁 맥북 Colab L4에서 6 epoch부터 이어 학습) | | | |
 | baseline_yolov8s_i896_e50_s2 | 대기 | | | |
 | road_head_yolov8s_i896_e50_s2 | 대기 | | | |
 
 - 해석은 네 모델이 모두 끝난 뒤 평균 ± 표준편차로 한다. seed 0과 1 사이 baseline mAP50 차이(1.3%p)만 봐도 seed 편차가 seed 0의 baseline과 road_head 차이(0.6%p)보다 크다.
+- 재현성 메모: road_head s1은 중간에 끊었다가 `--resume`으로 이어 학습했다. 이어 학습하면 데이터 순서 난수가 끊지 않은 실행과 다를 수 있어 논문에 "일부 실행은 중단 후 재개"로 적는다.
 - 다음 세션: L4 연결 → 준비 셀 → 7-0 → seed 셀 재실행(끝난 모델은 건너뛴다). 끝나면 7-2로 평균 ± 표준편차, seed별 `:head` 대 `:seg` 위험 평가.
 
 ### 백본 일반화 (예정)
