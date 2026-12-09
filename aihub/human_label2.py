@@ -38,14 +38,15 @@ from human_label import first_undone, imread, render, rule_args
 STRATA = {"A": "통로·가까움", "B": "통로·멀리", "C": "가장자리(통로 밖, 도로 위·근처)", "D": "도로 밖"}
 ANS = {1: "예", 0: "아니오", -1: "판단불가"}
 ANS_EN = {1: "YES", 0: "NO", -1: "UNSURE"}
-QTEXT_EN = {"q1": ["Q1  IN EGO PATH?", "(vehicle-width corridor", " ahead, any distance)"],
+QTEXT_EN = {"q1": ["Q1  ON EGO CAR'S PATH?", "(where the car body", " will pass, any distance)", "NOT sidewalk/walkway"],
             "q2": ["Q2  SLOW DOWN / STOP?", "(assume ego drives", " slowly here)"]}
 
 GUIDE = """
 판단 기준 (규칙·모델과 무관하게, 이 한 장면만 보고 판단. 자차 = 이 영상을 찍은 차)
-  Q1 자차 예상 주행 통로에 있는가?
+  Q1 자차가 그대로 가면 차체가 지나갈 자리(진행 경로) 위에 이 사람이 있는가?
      자차가 지금 도로를 따라 그대로 진행한다고 할 때, 자차 차체가 지나갈 폭(차 한 대 폭과 약간의 여유) 안에
-     보행자의 몸이 일부라도 있으면 '예'. 멀리 있어도 통로 안이면 '예'. 교차로에서 어느 쪽으로 갈지 모르면 직진 가정.
+     보행자의 몸이 일부라도 있으면 '예'. 멀리 있어도 그 자리 안이면 '예'. 교차로에서 어느 쪽으로 갈지 모르면 직진 가정.
+     ※ 보행자가 다니는 길(보도, 보행 통로)에 있는지를 묻는 것이 아니다. 보도 위 사람은 대개 '아니오'.
   Q2 이 보행자 때문에 감속하거나 정지를 준비해야 하는가?
      자차가 이 위치에서 생활도로 저속(약 20~30 km/h)으로 진행 중이라고 가정한다. 실제로 서 있는 장면이어도 같은 가정.
      자차 입장만 본다(주변 차량·주차 차량에 대한 위험은 보지 않는다). 실제 충돌 여부가 아니라 '경보가 필요한가'이다.
@@ -250,7 +251,8 @@ def colab_label(d, width: int = 1000) -> None:
             lines += ["", f"Q1: {ANS_EN[st['a1']]}"]
         view = render(st["img"][1], row, st["idx"], len(q), None, width, lines)
         img_w.value = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
-        qtxt = ("Q1. 자차 예상 주행 통로(차 한 대 폭 + 약간의 여유) 안에 있는가? (거리 무관)" if step == "q1" else
+        qtxt = ("Q1. 자차가 그대로 가면 <u>차체가 지나갈 자리(진행 경로)</u> 위에 이 사람이 있는가? (거리 무관, 보도 여부가 아님)"
+                if step == "q1" else
                 "Q2. 저속 주행을 가정할 때 이 보행자 때문에 감속하거나 정지를 준비해야 하는가?")
         prev = done.get(int(row.qid))
         saved = f" &nbsp; (저장된 답: Q1 {ANS[prev[0]]}, Q2 {ANS[prev[1]]})" if prev and step == "q1" else ""
