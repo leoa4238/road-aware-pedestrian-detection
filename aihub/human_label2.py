@@ -16,6 +16,7 @@
      통로 추출 실패(판단불가) 보행자는 규칙 판정이 없으므로 표본에서 빼고 그 비율을 출력한다.
      python aihub/human_label2.py sample --data /content/aihub_f --out {RAPD}/human_labels_v2_pilot --n 20 --repeat 0
   2) label (맥)  python aihub/human_label2.py label --dir ~/Downloads/human_labels_v2_pilot
+     로컬에 이미지를 받을 수 없으면 Colab 안에서 버튼으로: colab_label(f"{DRIVE_DIR}/human_labels_v2_pilot")
      문항마다 Q1, Q2 순서로 묻는다. 키: 1 예  2 아니오  0 판단 불가  b 이전 질문  q 저장 후 종료
   3) agree (Colab)
      Q1 ↔ 규칙의 path, Q2 ↔ 세 방식(도로 기반 on_road / 자차 통로 기반 path / 통로+거리 기반 위험(2), 주의 이상(>=1)).
@@ -198,6 +199,91 @@ def label(args) -> None:
     cv2.destroyAllWindows()
     cv2.waitKey(1)
     print(f"[label] {len(done)}/{len(q)} 완료. 결과: {lab_path}" + ("  (전부 완료, Drive 라벨링 폴더에 올리세요)" if len(done) == len(q) else ""))
+
+
+# ----------------------------------------------------------------------------- 2b) label (Colab, 버튼)
+def colab_label(d, width: int = 1000) -> None:
+    """Colab 노트북 안에서 버튼으로 라벨링한다 (로컬 PC에 이미지를 내려받을 수 없을 때).
+    결과는 같은 형식의 labels.csv로 Drive 라벨링 폴더에 바로 저장된다. 언제 멈춰도 다시 실행하면 이어서 한다.
+        from human_label2 import colab_label; colab_label(f"{DRIVE_DIR}/human_labels_v2_pilot")
+    """
+    import cv2
+    import ipywidgets as w
+    from IPython.display import display
+
+    d = Path(d)
+    q = pd.read_csv(d / "queue.csv", dtype={"image": str, "ped_id": str}, encoding="utf-8-sig")
+    lab_path = d / "labels.csv"
+    done: dict[int, tuple[int, int]] = {}
+    if lab_path.exists():
+        lab = pd.read_csv(lab_path, dtype={"ped_id": str}, encoding="utf-8-sig")
+        done = {int(r.qid): (int(r.q1), int(r.q2)) for r in lab.itertuples()}
+    else:
+        lab_path.write_text("qid,ped_id,q1,q2,seconds,time\n", encoding="utf-8-sig")
+    print(GUIDE.replace("  키: 1 예   2 아니오   0 판단 불가(사람이 아니거나 가려짐 등)   b 이전 질문   q 저장 후 종료\n",
+                        "  버튼: 예 / 아니오 / 판단 불가 / 이전 질문. 언제 멈춰도 이 셀을 다시 실행하면 이어서 한다.\n"))
+    st = {"idx": first_undone(q, done), "step": "q1", "a1": None, "t0": time.time(), "img": (None, None)}
+    img_w = w.Image(format="jpeg")
+    head = w.HTML()
+    btns = {1: w.Button(description="예 (YES)", button_style="success"),
+            0: w.Button(description="아니오 (NO)", button_style="danger"),
+            -1: w.Button(description="판단 불가")}
+    back = w.Button(description="이전 질문", button_style="warning")
+
+    def show() -> None:
+        if st["idx"] >= len(q):
+            head.value = f"<b>{len(done)}/{len(q)} 완료.</b> labels.csv가 Drive에 저장됐다: {lab_path}"
+            for b in list(btns.values()) + [back]:
+                b.disabled = True
+            return
+        row = q.iloc[st["idx"]]
+        if st["img"][0] != row.image:
+            p = next((d / "images").glob(f"{row.image}.*"), None)
+            img = imread(p) if p is not None else None
+            if img is None:
+                head.value = f"이미지를 찾을 수 없다: {row.image}"
+                return
+            st["img"] = (row.image, img)
+        step = st["step"]
+        lines = [f"{st['idx'] + 1} / {len(q)}", ""] + QTEXT_EN[step]
+        if step == "q2":
+            lines += ["", f"Q1: {ANS_EN[st['a1']]}"]
+        view = render(st["img"][1], row, st["idx"], len(q), None, width, lines)
+        img_w.value = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+        qtxt = ("Q1. 자차 예상 주행 통로(차 한 대 폭 + 약간의 여유) 안에 있는가? (거리 무관)" if step == "q1" else
+                "Q2. 저속 주행을 가정할 때 이 보행자 때문에 감속하거나 정지를 준비해야 하는가?")
+        prev = done.get(int(row.qid))
+        saved = f" &nbsp; (저장된 답: Q1 {ANS[prev[0]]}, Q2 {ANS[prev[1]]})" if prev and step == "q1" else ""
+        head.value = f"<b>{st['idx'] + 1} / {len(q)}</b> &nbsp; {qtxt}{saved}"
+        if step == "q1":
+            st["t0"] = time.time()
+
+    def answer(v: int) -> None:
+        if st["idx"] >= len(q):
+            return
+        if st["step"] == "q1":
+            st["a1"], st["step"] = v, "q2"
+        else:
+            row = q.iloc[st["idx"]]
+            done[int(row.qid)] = (st["a1"], v)
+            with open(lab_path, "a", encoding="utf-8") as f:
+                f.write(f"{int(row.qid)},{row.ped_id},{st['a1']},{v},{time.time() - st['t0']:.1f},"
+                        f"{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            st["step"], st["idx"] = "q1", first_undone(q, done)
+        show()
+
+    def go_back(_) -> None:
+        if st["step"] == "q2":
+            st["step"] = "q1"
+        else:
+            st["idx"] = max(st["idx"] - 1, 0)
+        show()
+
+    for v, b in btns.items():
+        b.on_click(lambda _, v=v: answer(v))
+    back.on_click(go_back)
+    display(w.VBox([head, w.HBox(list(btns.values()) + [back]), img_w]))
+    show()
 
 
 # ----------------------------------------------------------------------------- 3) agree

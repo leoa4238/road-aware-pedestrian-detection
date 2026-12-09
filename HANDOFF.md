@@ -108,7 +108,9 @@ key 파일(`rapd/human_labels_v2_pilot_key.csv`, `rapd/human_labels_v2_key.csv`)
 python aihub/human_label2.py label --dir ~/Downloads/human_labels_v2_pilot
 ```
 문항마다 Q1(자차 통로 안?) → Q2(감속·정지 필요?) 순서로 묻는다. 키: 1 예, 2 아니오, 0 판단 불가, b 이전 질문, q 종료.
-판단 기준 전문은 실행하면 터미널에 출력된다. 사전 검증 뒤 기준을 바꾸면 `human_label2.py`의 GUIDE와 PROGRESS.md를 함께 고친다.
+판단 기준 전문은 실행하면 터미널에 출력된다.
+로컬에 파일을 받을 수 없는 PC(회사 PC)에서는 Colab 7-4e 표본 셀 바로 아래의 버튼 라벨링 셀(`human_label2.colab_label`)을 쓴다.
+labels.csv가 Drive에 바로 저장되므로 올리는 단계가 없다. AI-Hub 이미지를 git으로 옮기는 것은 재배포라 쓰지 않는다. 사전 검증 뒤 기준을 바꾸면 `human_label2.py`의 GUIDE와 PROGRESS.md를 함께 고친다.
 
 ### 맥북에서 Claude Code로 코드 작업할 때
 
