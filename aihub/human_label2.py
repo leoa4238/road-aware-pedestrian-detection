@@ -18,6 +18,11 @@
   2) label (맥)  python aihub/human_label2.py label --dir ~/Downloads/human_labels_v2_pilot
      로컬에 이미지를 받을 수 없으면 Colab 안에서 버튼으로: colab_label(f"{DRIVE_DIR}/human_labels_v2_pilot")
      문항마다 Q1, Q2 순서로 묻는다. 키: 1 예  2 아니오  0 판단 불가  b 이전 질문  q 저장 후 종료
+  4) 3차 (독립 검증): 평가자 간 일치도와 새 표본
+     subset  이미 라벨링한 본 평가 100명에서 층별 같은 수(기본 30)를 뽑아 동료 평가자용 폴더를 만든다.
+     sample  --n 60 --repeat 0 --exclude (이전 key 전부): 경보 기준을 고를 때 쓰지 않은 새 표본. clone 으로 두 번째 평가자용 복제.
+     inter   두 평가자 폴더의 같은 보행자 Q1, Q2 일치도 (Cohen's kappa, clip 단위 구간).
+     평가자에게는 key(규칙 판정)와 모델 결과를 주지 않는다. 화면에는 대상 보행자 박스만 나온다. GUIDE는 2차와 같다.
   3) agree (Colab)
      Q1 ↔ 규칙의 path, Q2 ↔ 세 방식(도로 기반 on_road / 자차 통로 기반 path / 통로+거리 기반 위험(2), 주의 이상(>=1)).
      지표: Accuracy, Precision, Recall, F1, FPR, Cohen's kappa + clip 단위 bootstrap 95% 구간 + 층 역확률 가중값.
@@ -446,6 +451,76 @@ def agree(args) -> None:
     print(f"\n[agree] 저장: {out}")
 
 
+# ----------------------------------------------------------------------------- 평가자 간 일치도 (3차)
+def _copy_items(src: Path, out: Path, q: pd.DataFrame, key: pd.DataFrame) -> None:
+    import shutil
+    if (out / "labels.csv").exists():
+        sys.exit(f"{out / 'labels.csv'} 가 이미 있습니다. 라벨을 덮어쓰지 않도록 다른 --out 을 쓰세요")
+    (out / "images").mkdir(parents=True, exist_ok=True)
+    q.to_csv(out / "queue.csv", index=False, encoding="utf-8-sig")
+    for name in {p.name for p in (src / "images").iterdir() if p.stem in set(q["image"])}:
+        shutil.copy2(src / "images" / name, out / "images" / name)
+    key.to_csv(key_path(out), index=False, encoding="utf-8-sig")
+
+
+def subset(args) -> None:
+    """이미 라벨링한 표본에서 층별 같은 수를 뽑아 다른 평가자용 폴더를 만든다 (반복 문항 없음, 순서 새로 섞음)."""
+    key = pd.read_csv(key_path(args.src), dtype={"image": str, "ped_id": str, "clip": str}, encoding="utf-8-sig")
+    rng = np.random.default_rng(args.seed)
+    keys = list(STRATA)
+    per = {k: args.n // len(keys) + (1 if i < args.n % len(keys) else 0) for i, k in enumerate(keys)}
+    picked = []
+    for s_, n in per.items():
+        g = key[key["stratum"] == s_]
+        picked.append(g.iloc[rng.permutation(len(g))].head(n).assign(weight=lambda d, g=g, n=n: d["weight"] * len(g) / max(min(n, len(g)), 1)))
+    k2 = pd.concat(picked)
+    k2 = k2.iloc[rng.permutation(len(k2))].reset_index(drop=True)
+    q = k2[["ped_id", "image", "x1", "y1", "x2", "y2"]].copy()
+    q.insert(0, "qid", np.arange(len(q)))
+    q["repeat"] = False
+    _copy_items(args.src, args.out, q, k2)
+    print(f"[subset] {args.src.name}에서 {len(q)}명 (" + ", ".join(f"{s_} {int((k2['stratum'] == s_).sum())}" for s_ in keys) +
+          f") -> {args.out}  (평가자에게는 이 폴더만 준다. key는 주지 않는다)")
+
+
+def clone(args) -> None:
+    """같은 표본을 다른 평가자가 따로 라벨링하도록 폴더를 복제한다 (labels.csv는 복사하지 않는다)."""
+    q = pd.read_csv(args.src / "queue.csv", dtype={"image": str, "ped_id": str}, encoding="utf-8-sig")
+    key = pd.read_csv(key_path(args.src), dtype={"image": str, "ped_id": str, "clip": str}, encoding="utf-8-sig")
+    _copy_items(args.src, args.out, q, key)
+    print(f"[clone] {args.src.name} -> {args.out} ({len(q)}문항)")
+
+
+def inter(args) -> None:
+    """두 평가자의 같은 보행자 판단 일치도 (반복 문항 제외, 판단 불가 제외). clip 단위 bootstrap 구간."""
+    def first(d: Path) -> pd.DataFrame:
+        q = pd.read_csv(d / "queue.csv", dtype={"ped_id": str}, encoding="utf-8-sig")
+        lab = pd.read_csv(d / "labels.csv", dtype={"ped_id": str}, encoding="utf-8-sig").drop_duplicates("qid", keep="last")
+        lab = lab.merge(q[["qid", "repeat"]], on="qid", how="left")
+        return lab[~lab["repeat"].astype(bool)].drop_duplicates("ped_id").set_index("ped_id")[["q1", "q2"]]
+    a, b = first(args.a), first(args.b)
+    key = pd.read_csv(key_path(args.a), dtype={"ped_id": str, "clip": str}, encoding="utf-8-sig").set_index("ped_id")
+    pair = a.join(b, how="inner", lsuffix="_a", rsuffix="_b").join(key[["clip", "stratum"]], how="left")
+    print(f"[inter] 공통 보행자 {len(pair)}명 ({args.a.name} x {args.b.name})")
+    rows = []
+    for qq in ("q1", "q2"):
+        p = pair[(pair[f"{qq}_a"] >= 0) & (pair[f"{qq}_b"] >= 0)].reset_index()
+        m = binary_metrics(p[f"{qq}_a"].to_numpy(), p[f"{qq}_b"].to_numpy())
+        ci = clip_boot(p, f"{qq}_a", f"{qq}_b", args.boot, args.seed)
+        rows.append({"question": qq, "n": len(p), "agree": round(m["accuracy"], 4), "kappa": round(m["kappa"], 4),
+                     "kappa_ci": ci["kappa_ci"], "yes_a": round(float(p[f"{qq}_a"].mean()), 3),
+                     "yes_b": round(float(p[f"{qq}_b"].mean()), 3),
+                     "unsure_excluded": int(len(pair) - len(p))})
+    res = pd.DataFrame(rows)
+    print("\n== 평가자 간 일치도 (inter-rater) ==")
+    print(res.to_string(index=False))
+    out = args.out or args.b.parent / f"inter_{args.a.name}_x_{args.b.name}.csv"
+    res.to_csv(out, index=False, encoding="utf-8-sig")
+    pair.to_csv(str(out).replace(".csv", "_items.csv"), encoding="utf-8-sig")
+    print(f"[inter] 저장: {out}")
+
+
+
 # ----------------------------------------------------------------------------- main
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -478,11 +553,34 @@ def main() -> None:
     a.add_argument("--seed", type=int, default=0)
     a.add_argument("--out", type=Path, default=None)
 
+    su = sub.add_parser("subset", help="라벨링한 표본에서 층별 같은 수를 뽑아 다른 평가자용 폴더 만들기")
+    su.add_argument("--src", type=Path, required=True)
+    su.add_argument("--out", type=Path, required=True)
+    su.add_argument("--n", type=int, default=30)
+    su.add_argument("--seed", type=int, default=7)
+
+    cl = sub.add_parser("clone", help="같은 표본을 다른 평가자가 라벨링하도록 폴더 복제")
+    cl.add_argument("--src", type=Path, required=True)
+    cl.add_argument("--out", type=Path, required=True)
+
+    it = sub.add_parser("inter", help="두 평가자 일치도")
+    it.add_argument("--a", type=Path, required=True, help="평가자 1 폴더 (key는 이 폴더 기준)")
+    it.add_argument("--b", type=Path, required=True, help="평가자 2 폴더")
+    it.add_argument("--boot", type=int, default=2000)
+    it.add_argument("--seed", type=int, default=0)
+    it.add_argument("--out", type=Path, default=None)
+
     args = ap.parse_args()
     if args.cmd == "sample":
         sample(args)
     elif args.cmd == "label":
         label(args)
+    elif args.cmd == "subset":
+        subset(args)
+    elif args.cmd == "clone":
+        clone(args)
+    elif args.cmd == "inter":
+        inter(args)
     else:
         if args.models and args.data is None:
             ap.error("--models 에는 --data 가 필요합니다")
