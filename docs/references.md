@@ -104,7 +104,9 @@
 
 | 후보 | 내용 | 본 연구와의 관계 | 상태 |
 |---|---|---|---|
-| T. Michalke 외, "Where can I drive? A System Approach: Deep Ego Corridor Estimation for Robust Automated Driving," arXiv:2004.07639, 2020 | 차선이 안 보일 때 자차 주행 통로(ego corridor)를 픽셀 단위로 직접 학습·분할, 0.66M 파라미터, 앞차로 통로를 끊음 | **"ego corridor" 개념 자체는 선행 연구가 있다.** 본 연구는 통로를 별도 라벨로 학습하지 않고 주행가능영역에서 규칙으로 뽑아 보행자 위험 판정에 쓴다 | ⚠ 저자·게재처 확인 |
+| T. Michalke, D. Feng, C. Gläser, F. Timm, "Where can I drive? A System Approach: Deep Ego Corridor Estimation for Robust Automated Driving," arXiv:2004.07639 (v1 2020-04, v2 2021-06), IEEE ITSC 2021 채택 | 차선이 불확실할 때 자차 차로의 주행 통로를 픽셀 단위로 직접 학습·분할, 0.66M 파라미터, 고속도로·도시 간 도로, 차선 기반 방식의 보조 수단 | **"ego corridor" 개념 자체는 선행 연구가 있다.** 본 연구는 통로를 별도 라벨로 학습하지 않고 주행가능영역에서 기하적으로 뽑아 보행자 경보 판정에 쓴다 | 저자·arXiv·채택 확인(12-10 검색), ⚠ ITSC 쪽수와 정답 생성 방식은 원문 확인 |
+| J. Ruthardt, T. Michalke, "A System-driven Automatic Ground Truth Generation Method for DL Inner-City Driving Corridor Detectors," arXiv:2207.11234, 2022, IEEE ITSC 2022 | 도심 주행 통로 분할 모델의 학습 정답을 레벨 3 자율주행 시스템과 결합해 자동 생성, 수작업 라벨링 150배 이상 절감 | 통로 정답을 시험 차량 시스템으로 만든다. 본 연구는 통로 정답 없이 공개 데이터와 의사 라벨만 쓴다 | 저자·arXiv·게재처 확인(12-10 검색), ⚠ "차선 없는 도심" 여부와 정답 신호는 원문 확인 |
+| T. Michalke, Y. Kaddar, T. Nürnberg, L. Kästner, J. Lambrecht, "Mono Video-Based AI Corridor for Model-Free Detection of Collision-Relevant Obstacles," arXiv:2304.12219, 2023 (Crossref DOI 10.1109/IV55152.2023.10186607) | 단안 영상 학습 통로로 자차 차로 끝을 찾아 분실 화물 등 미지의 장애물을 종류 인식 없이 충돌 관련 장애물로 검출, 최대 300 m·검출률 95% | 통로를 충돌 관련 대상 판단에 쓰는 발상은 선행 연구가 있다. 본 연구의 대상은 생활도로 보행자, 검증은 사람 판단 | 저자·arXiv 확인(12-10 검색), ⚠ IEEE IV 2023 게재 여부·쪽수 확인 |
 | arXiv:2507.18763 (Diffusion-FS), 2025 | 단안 영상에서 미래 주행 궤적으로 자기 지도 학습한 자유 공간·통로 예측 | 통로 추정 방식 비교 | ⚠ |
 | arXiv:1610.01238, "Find Your Own Way," 2016 | 운전자 주행 기록으로 약지도 학습한 경로 후보 분할, 차선 없는 도로 | 차선 없는 도로의 통로 추정 | ⚠ |
 | Koc, Yurtsever, Redmill, Özgüner, "Pedestrian Emergence Estimation and Occlusion-Aware Risk Assessment for Urban Autonomous Driving," IEEE ITSC 2021, arXiv:2107.02326 | 주차 차량 밀도, 주차 차량까지 거리 등으로 가려진 영역에서 보행자 출현 확률 추정 → 위험·종방향 제어 (시뮬레이션) | 주차 차량 = 가림 위험 관점의 선행 연구. 본 연구는 보이는 보행자와 차량의 관계를 실제 영상에서 분석 | ⚠ |
