@@ -98,6 +98,23 @@
 > 기존 다중작업 인지 모델[14, 15]은 주행가능영역과 객체를 독립적으로 출력하고, 위험·중요 객체 추정 연구[19–23]와 보행자 의도 예측 연구[24–27]는 차선, 계획 경로, 보도·차도 구분처럼 생활도로에 없는 구조를 전제한다.
 > 본 연구는 생활도로 보행자 미탐의 원인이 해상도임을 보이고(분할·attention 기반 탐지 강화[10–13]는 효과 없음), **주행가능영역에서 자차 통로를 직접 추출해 보행자 특징과 결합하여 위험 등급을 추론하는 단일 네트워크**를 제안한다.
 
+## 12-10 추가 후보 (서지 미확인, 인용 전 원문 확인)
+
+자차 통로·장애물·가림 관련. 본 연구의 "자차 통로", "장애물 인지형 판정"과 겹치는 선행 연구라 2장에서 반드시 다룬다.
+
+| 후보 | 내용 | 본 연구와의 관계 | 상태 |
+|---|---|---|---|
+| T. Michalke 외, "Where can I drive? A System Approach: Deep Ego Corridor Estimation for Robust Automated Driving," arXiv:2004.07639, 2020 | 차선이 안 보일 때 자차 주행 통로(ego corridor)를 픽셀 단위로 직접 학습·분할, 0.66M 파라미터, 앞차로 통로를 끊음 | **"ego corridor" 개념 자체는 선행 연구가 있다.** 본 연구는 통로를 별도 라벨로 학습하지 않고 주행가능영역에서 규칙으로 뽑아 보행자 위험 판정에 쓴다 | ⚠ 저자·게재처 확인 |
+| arXiv:2507.18763 (Diffusion-FS), 2025 | 단안 영상에서 미래 주행 궤적으로 자기 지도 학습한 자유 공간·통로 예측 | 통로 추정 방식 비교 | ⚠ |
+| arXiv:1610.01238, "Find Your Own Way," 2016 | 운전자 주행 기록으로 약지도 학습한 경로 후보 분할, 차선 없는 도로 | 차선 없는 도로의 통로 추정 | ⚠ |
+| Koc, Yurtsever, Redmill, Özgüner, "Pedestrian Emergence Estimation and Occlusion-Aware Risk Assessment for Urban Autonomous Driving," IEEE ITSC 2021, arXiv:2107.02326 | 주차 차량 밀도, 주차 차량까지 거리 등으로 가려진 영역에서 보행자 출현 확률 추정 → 위험·종방향 제어 (시뮬레이션) | 주차 차량 = 가림 위험 관점의 선행 연구. 본 연구는 보이는 보행자와 차량의 관계를 실제 영상에서 분석 | ⚠ |
+| Yu, Vasudevan, Johnson-Roberson, "Occlusion-Aware Risk Assessment for Autonomous Driving in Urban Environments," arXiv:1809.04629 | 도로 배치를 알 때 가려진 영역의 위험 예측 | 지도(도로 배치) 필요 | ⚠ |
+| Park 외, "Occlusion-aware Risk Assessment and Driving Strategy ... Simplified Reachability Quantification," IEEE RA-L 2023, arXiv:2306.07004 | 주차 차량 뒤 가상 보행자(phantom agent)의 도달 가능성으로 속도 제한 | "도달 가능성(reachability)" 개념이 본 연구의 "접근 가능성"과 가깝다 | ⚠ |
+| Kozuka 외, ICCV 2017 워크숍 | 물체 뒤에서 튀어나올 수 있는 영역의 위험 추정 (보행자가 보이기 전) | 가림 위험 | ⚠ |
+| arXiv:2402.02986, 2024 | 위험 보행자에 가중한 손실(safety-adapted focal loss), 거리·위협 지표 사용 | 위험 보행자 중심 학습 | ⚠ |
+| 생활도로 객체 충돌 감지, 드라이브·컨트롤 2022 (koreascience JAKO202225948475510) | 생활도로 교차로 객체 인식 + 보행자 이동 모델로 충돌 위험 | 국내 생활도로 | ⚠ |
+| YOLO 기반 차선·보행자 인식 경고, 한국통신학회 2020 | YOLOv2-tiny + 깊이 카메라, 차도 진입 보행자 경고 | 깊이 카메라·차선 필요 | ⚠ |
+
 ## 추가로 찾을 것
 - TAAS 최신 연도 도로 폭별·보차 분리 여부별 보행자 사고 통계 (1장)
 - 생활도로 법적·행정적 정의 1차 출처 (국토교통부 지침 등)
