@@ -26,13 +26,16 @@
         --source my_dashcam.mp4 --out results/video
     # 학습형 위험도 head로 한 프레임 판정
     python aihub/video_risk.py ... --risk-head RESULTS/risk_head/road_head_yolov8s_i896_e50_s0/risk_full.pt
-    # 이미지 폴더(파일 이름 순서)도 가능: --source frames_dir --fps 10
+    # 이미지 폴더(파일 이름의 숫자 순서)도 가능: --source frames_dir --fps 10
+    # 동결한 AC-RPD 판정만 보기 (시간 정보로 등급을 바꾸지 않는다. 프레임 간격을 모르는 이미지 묶음은 이것만 의미가 있다)
+    python aihub/video_risk.py ... --static-only
 """
 from __future__ import annotations
 
 import argparse
 import copy
 import json
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -57,7 +60,9 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
 def frames(source: Path, fps: float | None, stride: int, start: float, end: float | None):
     """(프레임 번호, 시각 초, BGR 이미지)와 영상 fps. 이미지 폴더면 --fps 기준 시각."""
     if source.is_dir():
-        files = sorted(p for p in source.iterdir() if p.suffix.lower() in IMG_EXT)
+        # 자연 정렬: x_F_2 가 x_F_11 보다 앞
+        key = lambda p: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", p.stem)]
+        files = sorted((p for p in source.iterdir() if p.suffix.lower() in IMG_EXT), key=key)
         rate = fps or 10.0
 
         def gen():
@@ -267,7 +272,8 @@ def draw(im: np.ndarray, road: np.ndarray, rows: list[dict], info: str) -> np.nd
         x1, y1, x2, y2 = (np.array([r["x1"], r["y1"], r["x2"], r["y2"]]) * [W, H, W, H]).astype(int)
         c = COLORS[r["level"]]
         cv2.rectangle(out, (x1, y1), (x2, y2), c, 3 if r["level"] == 2 else 2)
-        txt = f"#{r['track']} {NAMES[r['level']]}" + (f" TTC {r['ttc']:.1f}s" if np.isfinite(r["ttc"]) else "")
+        txt = f"#{r['track']} {NAMES[r['level']]}" + (" ALARM" if r.get("alarm") else "") \
+            + (f" TTC {r['ttc']:.1f}s" if np.isfinite(r["ttc"]) else "")
         (tw, th), _ = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
         cv2.rectangle(out, (x1, max(y1 - th - 8, 0)), (x1 + tw + 4, max(y1, th + 8)), c, -1)
         cv2.putText(out, txt, (x1 + 2, max(y1 - 5, th + 3)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
@@ -311,13 +317,18 @@ def run(args) -> dict:
         for tr, c in tracker.update(boxes, confs):
             s = static.iloc[c]
             tr.hist.append((now, float(boxes[c, 3] - boxes[c, 1]), float(s["lateral_signed_m"])))
-            f = temporal_features(tr, now, args)
-            lvl = apply_hold(tr, temporal_level(int(s["level"]), bool(s["edge"]), f, args), now, args.hold)
+            if args.static_only:  # AC-RPD 한 프레임 판정 그대로 (TTC·유지 시간 없음)
+                f = {"ttc": np.inf, "v_lat": np.nan, "t_enter": np.inf}
+                lvl = int(s["level"])
+            else:
+                f = temporal_features(tr, now, args)
+                lvl = apply_hold(tr, temporal_level(int(s["level"]), bool(s["edge"]), f, args), now, args.hold)
             if lvl == 2 and tr.first_danger is None:
                 tr.first_danger = now
             rows.append({"frame": idx, "t": round(now, 3), "track": tr.tid, "conf": round(float(confs[c]), 3),
                          "x1": boxes[c, 0], "y1": boxes[c, 1], "x2": boxes[c, 2], "y2": boxes[c, 3],
                          "static_level": int(s["level"]), "path": bool(s["path"]), "edge": bool(s["edge"]),
+                         "alarm": bool(s["path"]) and int(s["level"]) >= 0,
                          "lateral_m": float(s["lateral_signed_m"]), "ttc": f["ttc"], "v_lat": f["v_lat"],
                          "t_enter": f["t_enter"], "level": lvl})
         rows_all += rows
@@ -345,7 +356,9 @@ def run(args) -> dict:
                                "static_was_danger": bool(first["static_level"] == 2),
                                "danger_frames": int(len(d))})
     summary = {"source": str(args.source), "weights": str(args.weights), "risk_head": args.risk_head,
+               "mode": "static_only (AC-RPD)" if args.static_only else "static + temporal (TTC)",
                "frames": n, "video_fps": rate, "stride": args.stride,
+               "alarm_detections": int(df["alarm"].sum()) if len(df) else 0,
                "ms_per_frame_mean": round(float(np.mean(ms)), 2) if ms else None,
                "ms_per_frame_p95": round(float(np.percentile(ms, 95)), 2) if ms else None,
                "tracks": int(df["track"].nunique()) if len(df) else 0,
@@ -389,6 +402,8 @@ def main() -> None:
     p.add_argument("--device", default=None)
     p.add_argument("--half", action="store_true")
     p.add_argument("--no-video", action="store_true")
+    p.add_argument("--static-only", action="store_true",
+                   help="시간 등급을 끄고 AC-RPD 한 프레임 판정(경보 = path, 공간 위험 등급)만 표시")
     args = p.parse_args()
     s = run(args)
     print(json.dumps({k: v for k, v in s.items() if k != "danger_events"}, ensure_ascii=False, indent=2))
