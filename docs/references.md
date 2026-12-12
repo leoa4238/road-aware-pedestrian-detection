@@ -117,6 +117,14 @@
 | 생활도로 객체 충돌 감지, 드라이브·컨트롤 2022 (koreascience JAKO202225948475510) | 생활도로 교차로 객체 인식 + 보행자 이동 모델로 충돌 위험 | 국내 생활도로 | ⚠ |
 | YOLO 기반 차선·보행자 인식 경고, 한국통신학회 2020 | YOLOv2-tiny + 깊이 카메라, 차도 진입 보행자 경고 | 깊이 카메라·차선 필요 | ⚠ |
 
+## 12-12 유사 연구 검색 후보 (서지·내용 원문 확인 전, 인용 전 확인)
+- Selmoune et al., "Development of a Residential Road Collision Warning Service Based on Risk Assessment," *Journal of Advanced Transportation*, 2023, doi:10.1155/2023/7496377.
+  국내 생활도로(대학 캠퍼스 도로 3곳), CCTV·레이더 + YOLOv5, LED 전광판으로 운전자·보행자 경고. 인프라 기반이며 주행가능영역·자차 통로 없음 → 2.6 국내 생활도로 연구 후보.
+- YOLO-ODL (Sensors, 2023): YOLOv5s 기반 객체·주행가능영역·차선 다중 작업. 위험 판단 없음 → 2.3 다중 작업 모델 후보.
+- YOLO-Mg (Sensors 24(17):5552, 2024): 객체·차선·주행가능영역 다중 작업 → 2.3 후보.
+- YOLO-Deeplab (비정형 도로, 객체 탐지 + 도로 분할 다중 작업, ResearchGate) → 2.3 후보, 서지 확인 필요.
+- 검색 범위(웹)에서 "국내 생활도로 + YOLO 통합 도로 head + 자차 통로 기반 보행자 경보"를 함께 다룬 연구는 찾지 못함. KCI·DBpia·RISS·Scholar 확인 필요.
+
 ## 추가로 찾을 것
 - TAAS 최신 연도 도로 폭별·보차 분리 여부별 보행자 사고 통계 (1장, 74.9% 대체 후보. 없으면 문장 자체를 뺀다)
 - 생활도로 법적·행정적 정의 1차 출처 (국토교통부 지침 등)
