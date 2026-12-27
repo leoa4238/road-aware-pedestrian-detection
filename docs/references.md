@@ -129,3 +129,20 @@
 - TAAS 최신 연도 도로 폭별·보차 분리 여부별 보행자 사고 통계 (1장, 74.9% 대체 후보. 없으면 문장 자체를 뺀다)
 - 생활도로 법적·행정적 정의 1차 출처 (국토교통부 지침 등)
 - 블랙박스 적용 시 도메인 차이 관련 문헌
+
+## 12-27 최신 영문 문헌 (2025~2026, arXiv API로 제목·저자·날짜·게재처 확인)
+교수님 안내(최신 2025~2026, 영문 위주, 최소 2편 분석)에 맞춘 후보. 게재처가 없는 것은 arXiv 프리프린트(심사 전).
+
+| 문헌 | 본 연구와의 관계 |
+|---|---|
+| K. Gupta, T. S. Stanley, P. Paul, A. K. Singh, K. M. Krishna, "Diffusion-FS: Multimodal Free-Space Prediction via Diffusion for Autonomous Driving," IROS 2025, arXiv:2507.18763 | 단안 영상에서 주행 통로(도로 전체가 아닌 진행 가능한 부분)를 추정. 미래 자차 궤적으로 자기 지도 학습. 본 연구는 궤적 없이 주행가능영역에서 기하적으로 통로를 뽑고 보행자 경보에 쓴다 → **분석 1순위** |
+| Q.-H. Che, D.-K. Lam, "TriLiteNet: Lightweight Model for Multi-Task Visual Perception," IEEE Access 13 (2025) 50152-50166, arXiv:2509.04092 | 경량 다중 작업(차량 탐지·주행가능영역·차선, BDD100K). 출력을 위험 판단에 연결하지 않음 → **분석 2순위** |
+| N. Agarwal, Y.-T. Chen, B. Dariush, "Towards Driver Behavior Understanding: Weakly-Supervised Risk Perception in Driving Scenes," IV 2026, arXiv:2603.05926 | RAID 데이터셋(4,691 클립), 운전자 의도·반응으로 위험 객체 약지도 식별, 보행자 주의 분석 |
+| K.-Y. Fu, Y.-T. Chen, "Uncertainty-Aware Vision-based Risk Object Identification via Conformal Risk Tube Prediction," ICRA 2026, arXiv:2603.23919 | 위험 객체 식별의 불확실성. 고정 임계값의 한계 지적 |
+| S. Zhang 외, "From Camera-Based Sensing to Reasoning: A Comprehensive Review Toward Proactive Vulnerable Road User Safety," IEEE T-ITS 2026, arXiv:2510.03314 | 보행자 안전을 탐지→움직임→행동 이해로 정리한 리뷰. 1·2장 배경 |
+| R. Bokkasam, S. Gangisetty, A. H. A. Hafez, C. V. Jawahar, "Pedestrian Intention and Trajectory Prediction in Unstructured Traffic Using IDD-PeD," arXiv:2506.22111, 2025 | 인도 비정형 도로, 자차가 주의해야 할 보행자 주석 |
+| J. Pan 외, "Corridor-Based Monitoring and Emergency Braking Decision for Automated Vehicle Safety," arXiv:2611.06287, 2026 (VEHITS 확장판, 심사 중) | 계획 경로와 차체 형상으로 만든 통로 안의 LiDAR 객체로 비상 제동 판단, 임베디드. 계획 경로·LiDAR 필요 |
+| J. Li 외, "RiskWorld: Object-Centric Latent World Modeling for Autonomous Driving Risk Identification," arXiv:2608.21414, 2026 | 자차-객체 관계 기반 위험 객체 식별, RiskBench |
+| S. Liu 외, "Controllable and Photorealistic Pedestrian Risky Motion Generation for End-to-End Driving Safety Evaluation," arXiv:2610.06171, 2026 | E2E 주행 모델의 보행자 위험 상황 평가 |
+
+미확인: LM-YOLO (ICIC 2025, Springer, doi 10.1007/978-981-96-9961-2_10) 페이지 접속 실패로 서지 확인 못함.
