@@ -1,11 +1,13 @@
 # CLAUDE.md
 
-석사 졸업 논문 연구 저장소. 새 세션은 이 파일과 `PROGRESS.md`(최신 진행 상황, 다음 할 일)를 먼저 읽고 이어서 작업한다.
+석사 졸업 논문 연구 저장소. 새 세션은 **`HANDOFF.md`(현재 상태 요약, 다음 할 일, 작업 원칙)**를 먼저 읽고,
+자세한 실험 기록은 `PROGRESS.md`에서 찾는다.
 
 ## 연구
 
-- 주제(가제): 보차 혼용 생활도로에서의 도로 영역 기반 위험 보행자 탐지
-- 학위 요건: **새 모델 구조 제안** 필요. 계획: YOLO + 도로 마스크로 탐지 특징을 강조하는 Road-Guided Attention 모듈.
+- 주제(가제): 생활도로 환경에서 주행가능영역 정보를 활용한 위험 보행자 탐지 모델
+- 학위 요건: **새 모델 구조 제안** 필요. 현재 제안(12-08): YOLO + 도로 head 통합 네트워크 + 자차 통로 위험 규칙
+  (초기 계획이던 Road-Guided Attention은 비교 변형으로 남아 있다).
 - 연구실 선행 논문: 신상민(한양대 공학대학원, 2025.2) "도로 주행 환경에서의 객체 탐지 성능 향상을 위한 하이브리드 모델"
   (YOLOv5 + DETR + ASAM, AI-Hub 도로주행영상). 같은 형식(5장, 단계별 비교)을 따른다.
   그 논문의 약점(베이스라인 크기 불공정, 단독 ablation 없음, 수치 불일치)은 반복하지 않는다.
@@ -21,7 +23,10 @@
 
 ## 실행 환경
 
-두 가지 환경을 모두 지원해야 한다.
+세 가지 환경을 모두 지원해야 한다. 2026-10-25부터 주 실험 환경은 Colab.
+
+0. Colab: `notebooks/colab_baseline_analysis.ipynb`. 데이터는 Drive 백업 zip을 매 세션 `/content`에 풀어 쓰고,
+   학습 결과·분석 결과는 `--project`/`--out`으로 Drive에 저장한다(세션 종료 시 /content는 지워진다).
 
 1. PC방 (Windows, 재부팅 시 C: 초기화, GPU RTX 4060 Ti 8GB): `aihub/setup_pcbang.ps1`로 매번 재설치.
    Python 미설치, winget/git 없음. 작업 위치 `C:\work`. 끝낼 때 GitHub 자격 증명 삭제를 꼭 안내.
@@ -30,6 +35,9 @@
 경로는 하드코딩하지 않고 인자로 받는다. `train_baseline.py`는 dataset.yaml의 path를 실제 위치로 자동 수정한다.
 
 ## 주의
+
+- 제안 모델 코드는 `aihub/rga.py`. 학습한 가중치는 `rga` 모듈을 pickle로 참조하므로 불러올 때 `aihub/`가 sys.path에 있어야 한다
+  (`python aihub/xxx.py`로 실행하면 자동). 비교 실험은 모두 `train_rga.py`로 돌려 증강·설정을 똑같이 맞춘다.
 
 - Windows 한글 경로: cv2.imread/imwrite 대신 `make_road_masks.imread/imwrite`(imdecode/imencode) 사용.
 - SegFormer는 보행자 발 픽셀을 person으로 칠한다 → 도로 판정은 발 주변 바닥 창으로 한다.
