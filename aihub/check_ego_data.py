@@ -162,9 +162,14 @@ def scan_zip(zf: zipfile.ZipFile, label: str, args, report: list[str], summary: 
 
 
 def check_raw(root: Path, args, report: list[str], summary: dict) -> None:
+    if not root.is_dir():
+        report.append(f"[원본] 폴더가 없습니다: {root} → 경로를 확인하세요 (Drive라면 업로드 후 다시 마운트)")
+        return
     zips = sorted(root.rglob("*.zip"))
     others = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() not in {".zip"} | IMAGE_EXT)
     report.append(f"[원본] {root}: zip {len(zips)}개, zip 밖 일반 파일 {len(others)}개")
+    if not zips and not others:
+        report.append("  → 폴더가 비어 있습니다. Other.zip과 image_F 라벨 zip을 이 폴더에 올린 뒤 다시 실행하세요.")
     for p in others[:20]:
         report.append(f"  zip 밖 파일: {p.relative_to(root)} ({p.stat().st_size / 1e6:.1f} MB) {hits(p.name)}")
     # 이미지 zip은 크므로 목록만 보고, 라벨·기타 zip을 우선 본다
