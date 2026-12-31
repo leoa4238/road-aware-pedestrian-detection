@@ -179,6 +179,7 @@ pip install -r aihub/requirements.txt   # Apple Silicon은 torch 기본 설치(M
 | `aihub/eval_risk.py` | 위험 등급 평가, 소스별 비교와 bootstrap CI (기본 clip 단위), 판단불가(-1) 집계 |
 | `aihub/human_label.py`, `human_label2.py` | 사람 라벨 1차(3단계), 2차(Q1/Q2) 표본 추출·라벨링·일치도 |
 | `aihub/risk_sensitivity.py` | 위험 규칙 임계값 민감도 (one-at-a-time) |
+| `aihub/check_ego_data.py` | 자차 궤적 기반 통로 학습 준비: clip 프레임 간격, 원본의 GPS·보정·자세 정보 유무 점검 (읽기 전용) |
 | `aihub/bench_pipeline.py` | 제안 대 SegFormer 2단계 계산량, 순수 추론·전체 처리 시간 |
 | `aihub/risk_head.py` | 위험도 head 분리 학습 (7-4a) |
 | `aihub/video_risk.py` | 블랙박스 영상 추론 (추적, TTC) |
